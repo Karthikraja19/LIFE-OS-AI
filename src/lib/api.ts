@@ -10,6 +10,9 @@ export interface AiChatResponse {
   reply: string;
   agents: string[];
   proposedActions: ProposedAction[];
+  intent?: string;
+  modelUsed?: string;
+  provider?: string;
 }
 
 export interface GoalDecomposition {
@@ -40,9 +43,17 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 export function sendAiChat(payload: {
   message: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  conversationSummary?: string;
   context: Record<string, unknown>;
 }): Promise<AiChatResponse> {
   return postJson<AiChatResponse>('/api/ai/chat', payload);
+}
+
+export function summarizeConversation(payload: {
+  previousSummary?: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): Promise<{ summary: string }> {
+  return postJson<{ summary: string }>('/api/ai/summarize-conversation', payload);
 }
 
 export function fetchDailyBriefing(context: Record<string, unknown>): Promise<DailyBriefing> {

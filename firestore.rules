@@ -90,6 +90,7 @@ service cloud.firestore {
         && isOptStr(d, 'recurrenceRule', 40)
         && isOptBool(d, 'isConfirmedAppointment')
         && isOptStr(d, 'goalId', 128)
+        && (!( 'subtasks' in d ) || (d.subtasks is list && d.subtasks.size() <= 12))
         && isOptBool(d, 'isDemo')
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
@@ -225,6 +226,7 @@ service cloud.firestore {
         && d.category in ['profile', 'preference', 'goal', 'routine', 'diet', 'career']
         && isNonEmptyStr(d.label, 100)
         && isNonEmptyStr(d.value, 500)
+        && (!( 'source' in d ) || d.source in ['manual', 'assistant', 'goal', 'conversation'])
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
     }
@@ -232,6 +234,7 @@ service cloud.firestore {
     function isValidAiConversation(d, userId) {
       return d.ownerId == userId
         && isNonEmptyStr(d.title, 120)
+        && isOptStr(d, 'summary', 800)
         && d.createdAt is timestamp
         && d.updatedAt is timestamp;
     }
@@ -291,7 +294,7 @@ service cloud.firestore {
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId) && isValidId(taskId)
           && incoming().keys().hasAll(['ownerId', 'title', 'category', 'priority', 'status', 'dueDate', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'title', 'description', 'category', 'priority', 'status', 'dueDate', 'startTime', 'endTime', 'isRecurring', 'recurrenceRule', 'isConfirmedAppointment', 'goalId', 'isDemo', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'description', 'category', 'priority', 'status', 'dueDate', 'startTime', 'endTime', 'isRecurring', 'recurrenceRule', 'isConfirmedAppointment', 'goalId', 'subtasks', 'isDemo', 'createdAt', 'updatedAt'])
           && isValidTask(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -300,7 +303,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priority', 'status', 'dueDate', 'startTime', 'endTime', 'isRecurring', 'recurrenceRule', 'isConfirmedAppointment', 'goalId', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'priority', 'status', 'dueDate', 'startTime', 'endTime', 'isRecurring', 'recurrenceRule', 'isConfirmedAppointment', 'goalId', 'subtasks', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(taskId) && existing().ownerId == request.auth.uid;
       }
 
@@ -485,7 +488,7 @@ service cloud.firestore {
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId) && isValidId(memoryId)
           && incoming().keys().hasAll(['ownerId', 'category', 'label', 'value', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'category', 'label', 'value', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'category', 'label', 'value', 'source', 'createdAt', 'updatedAt'])
           && isValidAiMemory(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -494,7 +497,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'label', 'value', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'label', 'value', 'source', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(memoryId) && existing().ownerId == request.auth.uid;
       }
 
@@ -504,7 +507,7 @@ service cloud.firestore {
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
         allow create: if isVerifiedOwner(userId) && isValidId(convId)
           && incoming().keys().hasAll(['ownerId', 'title', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['ownerId', 'title', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'summary', 'createdAt', 'updatedAt'])
           && isValidAiConversation(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -513,7 +516,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'updatedAt']);
         allow delete: if isVerifiedOwner(userId) && isValidId(convId) && existing().ownerId == request.auth.uid;
 
         // AI messages with parent Master Gate

@@ -23,6 +23,7 @@ import {
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { seedSampleWorkspace } from '../lib/demoSeed';
 import {
+  nextRecurrenceISO,
   sanitizeId,
   todayISO,
   type AiConversationItem,
@@ -100,6 +101,7 @@ interface LifeOSContextValue {
 
   addTask: (task: Omit<TaskItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => Promise<string>;
   updateTask: (id: string, patch: Partial<TaskItem>) => Promise<void>;
+  toggleTaskCompletion: (task: TaskItem) => Promise<{ spawnedDate?: string }>;
   deleteTask: (id: string) => Promise<void>;
 
   addHabit: (habit: Omit<HabitItem, 'id' | 'ownerId' | 'streak' | 'bestStreak' | 'completedDates' | 'createdAt' | 'updatedAt'>) => Promise<string>;
@@ -146,6 +148,8 @@ interface LifeOSContextValue {
   deleteMemory: (id: string) => Promise<void>;
 
   createConversation: (title: string) => Promise<string>;
+  updateConversation: (id: string, patch: { title?: string; summary?: string }) => Promise<void>;
+  deleteConversation: (id: string) => Promise<void>;
   addMessage: (
     convId: string,
     msg: Omit<AiMessageItem, 'id' | 'ownerId' | 'createdAt'>,
@@ -490,6 +494,10 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           recurrenceRule: (task.recurrenceRule || '').slice(0, 40),
           isConfirmedAppointment: Boolean(task.isConfirmedAppointment),
           goalId: (task.goalId || '').slice(0, 128),
+          subtasks: (task.subtasks || []).slice(0, 12).map((s) => ({
+            title: String(s.title || '').slice(0, 140),
+            done: Boolean(s.done),
+          })),
           isDemo: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -510,6 +518,12 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete clean.ownerId;
       delete clean.createdAt;
       delete clean.isDemo;
+      if (Array.isArray(clean.subtasks)) {
+        clean.subtasks = clean.subtasks.slice(0, 12).map((s) => ({
+          title: String((s as { title?: unknown }).title || '').slice(0, 140),
+          done: Boolean((s as { done?: unknown }).done),
+        }));
+      }
       try {
         await updateDoc(doc(db, 'users', owner, 'tasks', id), {
           ...clean,
@@ -520,6 +534,43 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [requireUid],
+  );
+
+  const toggleTaskCompletion = useCallback(
+    async (task: TaskItem): Promise<{ spawnedDate?: string }> => {
+      const completing = task.status !== 'completed';
+      await updateTask(task.id, { status: completing ? 'completed' : 'pending' });
+      if (completing && task.isRecurring) {
+        const nextDate = nextRecurrenceISO(task.dueDate || todayISO(), task.recurrenceRule);
+        const alreadyExists = tasks.some(
+          (t) =>
+            t.id !== task.id &&
+            t.status !== 'completed' &&
+            t.dueDate === nextDate &&
+            t.title.trim().toLowerCase() === task.title.trim().toLowerCase(),
+        );
+        if (!alreadyExists) {
+          await addTask({
+            title: task.title,
+            description: task.description || '',
+            category: task.category,
+            priority: task.priority,
+            status: 'pending',
+            dueDate: nextDate,
+            startTime: task.startTime || '',
+            endTime: task.endTime || '',
+            isRecurring: true,
+            recurrenceRule: task.recurrenceRule || 'Daily',
+            isConfirmedAppointment: false,
+            goalId: task.goalId || '',
+            subtasks: (task.subtasks || []).map((s) => ({ title: s.title, done: false })),
+          });
+          return { spawnedDate: nextDate };
+        }
+      }
+      return {};
+    },
+    [addTask, tasks, updateTask],
   );
 
   const deleteTask = useCallback(
@@ -963,6 +1014,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         category: m.category,
         label: m.label.slice(0, 100),
         value: m.value.slice(0, 500),
+        source: m.source || 'manual',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -978,6 +1030,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       delete clean.id;
       delete clean.ownerId;
       delete clean.createdAt;
+      if (typeof clean.label === 'string') clean.label = clean.label.slice(0, 100);
+      if (typeof clean.value === 'string') clean.value = clean.value.slice(0, 500);
       await updateDoc(doc(db, 'users', owner, 'memories', id), {
         ...clean,
         updatedAt: serverTimestamp(),
@@ -1001,10 +1055,38 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await setDoc(doc(db, 'users', owner, 'conversations', id), {
         ownerId: owner,
         title: title.slice(0, 120) || 'New conversation',
+        summary: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
       return id;
+    },
+    [requireUid],
+  );
+
+  const updateConversation = useCallback(
+    async (id: string, patch: { title?: string; summary?: string }) => {
+      const owner = requireUid();
+      const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+      if (typeof patch.title === 'string') payload.title = patch.title.trim().slice(0, 120) || 'Conversation';
+      if (typeof patch.summary === 'string') payload.summary = patch.summary.slice(0, 800);
+      await updateDoc(doc(db, 'users', owner, 'conversations', id), payload);
+    },
+    [requireUid],
+  );
+
+  const deleteConversation = useCallback(
+    async (id: string) => {
+      const owner = requireUid();
+      const msgSnap = await getDocs(
+        query(collection(db, 'users', owner, 'conversations', id, 'messages'), where('ownerId', '==', owner), limit(100)),
+      );
+      const batch = writeBatch(db);
+      for (const d of msgSnap.docs) {
+        batch.delete(d.ref);
+      }
+      batch.delete(doc(db, 'users', owner, 'conversations', id));
+      await batch.commit();
     },
     [requireUid],
   );
@@ -1130,11 +1212,17 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
             count += 1;
           } else if (act.type === 'create_memory' && profile?.memoryEnabled !== false) {
-            await addMemory({
-              category: (['profile', 'preference', 'goal', 'routine', 'diet', 'career'].includes(String(p.category)) ? p.category : 'preference') as AiMemoryItem['category'],
-              label: String(p.label || 'Preference'),
-              value: String(p.value || act.label),
-            });
+            const cat = (['profile', 'preference', 'goal', 'routine', 'diet', 'career'].includes(String(p.category)) ? p.category : 'preference') as AiMemoryItem['category'];
+            const label = String(p.label || 'Preference').trim();
+            const val = String(p.value || act.label).trim();
+            const existing = memories.find(
+              (m) => m.category === cat && m.label.trim().toLowerCase() === label.toLowerCase(),
+            );
+            if (existing) {
+              await updateMemory(existing.id, { value: val, source: 'assistant' });
+            } else {
+              await addMemory({ category: cat, label, value: val, source: 'assistant' });
+            }
             count += 1;
           } else if (act.type === 'reschedule_task' && p.taskId) {
             await updateTask(String(p.taskId), {
@@ -1150,7 +1238,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       return count;
     },
-    [addCareerItem, addGoal, addGroceryItem, addHabit, addMeal, addMemory, addTask, addWorkout, profile?.memoryEnabled, updateTask],
+    [addCareerItem, addGoal, addGroceryItem, addHabit, addMeal, addMemory, addTask, addWorkout, memories, profile?.memoryEnabled, updateMemory, updateTask],
   );
 
   const buildAiContext = useCallback(() => {
@@ -1182,6 +1270,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       groceryItems: stripTs(groceryItems as unknown as Record<string, unknown>[]),
       careRoutines: stripTs(careRoutines as unknown as Record<string, unknown>[]),
       expenses: stripTs(expenses as unknown as Record<string, unknown>[]),
+      journalEntries: stripTs(journalEntries as unknown as Record<string, unknown>[]),
+      personalEvents: stripTs(personalEvents as unknown as Record<string, unknown>[]),
       memories: profile?.memoryEnabled === false ? [] : stripTs(memories as unknown as Record<string, unknown>[]),
     };
   }, [
@@ -1192,9 +1282,11 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     goals,
     groceryItems,
     habits,
+    journalEntries,
     meals,
     memories,
     pantryItems,
+    personalEvents,
     profile,
     tasks,
     workouts,
@@ -1204,8 +1296,6 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const payload = {
       exportedAt: new Date().toISOString(),
       ...buildAiContext(),
-      journalEntries,
-      personalEvents,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1214,7 +1304,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     a.download = `life-os-ai-export-${todayISO()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [buildAiContext, journalEntries, personalEvents]);
+  }, [buildAiContext]);
 
   const value = useMemo<LifeOSContextValue>(
     () => ({
@@ -1251,6 +1341,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteGoal,
       addTask,
       updateTask,
+      toggleTaskCompletion,
       deleteTask,
       addHabit,
       toggleHabitDate,
@@ -1284,6 +1375,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateMemory,
       deleteMemory,
       createConversation,
+      updateConversation,
+      deleteConversation,
       addMessage,
       updateMessageActionStatus,
       applyProposedActions,
@@ -1323,6 +1416,7 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       deleteGoal,
       addTask,
       updateTask,
+      toggleTaskCompletion,
       deleteTask,
       addHabit,
       toggleHabitDate,
@@ -1356,6 +1450,8 @@ export const LifeOSProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateMemory,
       deleteMemory,
       createConversation,
+      updateConversation,
+      deleteConversation,
       addMessage,
       updateMessageActionStatus,
       applyProposedActions,

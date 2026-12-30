@@ -60,6 +60,11 @@ export interface GoalItem {
   updatedAt?: unknown;
 }
 
+export interface TaskSubtask {
+  title: string;
+  done: boolean;
+}
+
 export interface TaskItem {
   id: string;
   ownerId: string;
@@ -75,6 +80,7 @@ export interface TaskItem {
   recurrenceRule?: string;
   isConfirmedAppointment?: boolean;
   goalId?: string;
+  subtasks?: TaskSubtask[];
   isDemo?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -222,6 +228,7 @@ export interface AiMemoryItem {
   category: 'profile' | 'preference' | 'goal' | 'routine' | 'diet' | 'career';
   label: string;
   value: string;
+  source?: 'manual' | 'assistant' | 'goal' | 'conversation';
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -246,6 +253,7 @@ export interface AiConversationItem {
   id: string;
   ownerId: string;
   title: string;
+  summary?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -292,13 +300,28 @@ export function todayISO(): string {
   return `${y}-${m}-${d}`;
 }
 
-export function offsetDateISO(days: number): string {
-  const d = new Date();
+export function offsetDateISO(days: number, baseIso?: string): string {
+  const d = baseIso ? new Date(`${baseIso}T12:00:00`) : new Date();
   d.setDate(d.getDate() + days);
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
+}
+
+export function nextRecurrenceISO(baseIso: string, rule?: string): string {
+  const normalized = (rule || 'Daily').toLowerCase();
+  if (normalized.includes('week') && !normalized.includes('weekday')) {
+    return offsetDateISO(7, baseIso);
+  }
+  if (normalized.includes('weekday')) {
+    const d = new Date(`${baseIso}T12:00:00`);
+    do {
+      d.setDate(d.getDate() + 1);
+    } while (d.getDay() === 0 || d.getDay() === 6);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  return offsetDateISO(1, baseIso);
 }
 
 export function sanitizeId(prefix: string): string {

@@ -28,6 +28,7 @@ import { useLifeOS } from '../../context/LifeOSContext';
 import { suggestMealsWithAi } from '../../lib/api';
 import {
   LIFE_ASSETS,
+  offsetDateISO,
   todayISO,
   type CareerItem,
   type LifeModule,
@@ -86,9 +87,18 @@ export const MyLifeView: React.FC<{
     personalEvents,
     addPersonalEvent,
     deletePersonalEvent,
+    theme,
   } = useLifeOS();
 
   const today = todayISO();
+  const weekAgo = offsetDateISO(-6);
+  const tooltipStyle = {
+    backgroundColor: theme === 'dark' ? '#0F172A' : '#FFFFFF',
+    borderColor: theme === 'dark' ? '#334155' : '#E2E8F0',
+    borderRadius: 12,
+    color: theme === 'dark' ? '#F8FAFC' : '#0F172A',
+    fontSize: 12,
+  };
 
   // Career state
   const [cTitle, setCTitle] = useState('');
@@ -153,14 +163,49 @@ export const MyLifeView: React.FC<{
     const saved = expenses
       .filter((x) => x.entryType === 'savings')
       .reduce((s, x) => s + x.amount, 0);
+    const recurring = expenses
+      .filter((x) => x.entryType === 'subscription' || x.entryType === 'bill')
+      .reduce((s, x) => s + x.amount, 0);
+    const savingsRate = spent + saved > 0 ? Math.round((saved / (spent + saved)) * 100) : 0;
     const byCat = new Map<string, number>();
     for (const x of expenses) {
       if (x.entryType === 'savings') continue;
       byCat.set(x.category, (byCat.get(x.category) || 0) + x.amount);
     }
-    const pie = Array.from(byCat.entries()).map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }));
-    return { spent, saved, pie };
+    const pie = Array.from(byCat.entries())
+      .map(([name, value]) => ({ name, value: Number(value.toFixed(2)) }))
+      .sort((a, b) => b.value - a.value);
+    return { spent, saved, recurring, savingsRate, pie };
   }, [expenses]);
+
+  const fitnessWeekly = useMemo(() => {
+    const recent = workouts.filter((w) => w.date >= weekAgo);
+    return {
+      sessions: recent.length,
+      minutes: recent.reduce((s, w) => s + w.durationMinutes, 0),
+    };
+  }, [workouts, weekAgo]);
+
+  const nutritionWeekly = useMemo(() => {
+    const recent = meals.filter((m) => m.date >= weekAgo);
+    const cals = recent.reduce((s, m) => s + (m.caloriesEstimate || 0), 0);
+    const daySet = new Set(recent.map((m) => m.date));
+    return {
+      count: recent.length,
+      avgDailyCalories: daySet.size > 0 ? Math.round(cals / daySet.size) : 0,
+    };
+  }, [meals, weekAgo]);
+
+  const moodSummary = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const j of journalEntries) {
+      if (!j.mood) continue;
+      counts.set(j.mood, (counts.get(j.mood) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([mood, count]) => ({ mood, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [journalEntries]);
 
   const handleSuggestRecipes = async () => {
     const fromPantry = pantryItems.filter((p) => p.inStock).map((p) => p.name);
@@ -316,22 +361,30 @@ export const MyLifeView: React.FC<{
             </form>
 
             <section className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5 space-y-4">
-              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Roadmap & Tracker ({careerItems.length})
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Roadmap & Tracker ({careerItems.length})
+                </h3>
+                {careerItems.length > 0 && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {careerItems.filter((c) => c.itemType === 'skill').length} skills · {careerItems.filter((c) => c.itemType === 'project').length} projects · {careerItems.filter((c) => c.itemType === 'application' || c.itemType === 'interview').length} pipeline
+                  </p>
+                )}
+              </div>
               {careerItems.length === 0 ? (
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                  Track your AI/ML skills, certifications, portfolio builds, and applications here.
+                  Track your skills, certifications, portfolio builds, and applications here.
                 </p>
               ) : (
                 <div className="space-y-4">
                   {careerItems.map((item) => (
-                    <div key={item.id} className="pb-4 border-b border-slate-100 dark:border-slate-800/80 last:border-0 last:pb-0">
+                    <div key={item.id} className="pb-4 border-b border-slate-100 dark:border-slate-800/80 last:border-0 last:pb-0 space-y-2.5">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{item.title}</p>
                           <p className="text-xs text-slate-500 dark:text-slate-400 capitalize mt-0.5">
-                            {item.itemType} · {item.status}
+                            {item.itemType}
+                            {item.targetDate ? ` · Target ${item.targetDate}` : ''}
                             {item.isDemo ? ' · Sample' : ''}
                           </p>
                           {item.notes && (
@@ -346,7 +399,34 @@ export const MyLifeView: React.FC<{
                           <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
-                      <div className="flex items-center gap-3 mt-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label={`Status for ${item.title}`}
+                          value={item.status}
+                          onChange={(e) =>
+                            void updateCareerItem(item.id, {
+                              status: e.target.value as CareerItem['status'],
+                              progress: e.target.value === 'completed' || e.target.value === 'offer' ? 100 : item.progress,
+                            })
+                          }
+                          className="min-h-[32px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-2 text-xs text-slate-800 dark:text-slate-200"
+                        >
+                          <option value="planned">Planned</option>
+                          <option value="active">Active</option>
+                          <option value="completed">Completed</option>
+                          <option value="applied">Applied</option>
+                          <option value="interviewing">Interviewing</option>
+                          <option value="offer">Offer</option>
+                        </select>
+                        <input
+                          type="date"
+                          aria-label={`Target date for ${item.title}`}
+                          value={item.targetDate || ''}
+                          onChange={(e) => void updateCareerItem(item.id, { targetDate: e.target.value })}
+                          className="min-h-[32px] rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-2 text-[11px] font-mono-num text-slate-700 dark:text-slate-300"
+                        />
+                      </div>
+                      <div className="flex items-center gap-3">
                         <input
                           type="range"
                           min={0}
@@ -385,11 +465,24 @@ export const MyLifeView: React.FC<{
               className="absolute inset-0 w-full h-full object-cover opacity-75"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#0B0F1A]/95 via-[#0B0F1A]/55 to-transparent" />
-            <div className="relative z-10">
-              <p className="text-xs text-slate-300">General wellness guidance · Not medical advice</p>
-              <h2 className="font-display text-xl sm:text-2xl font-bold mt-1">
-                Fitness, Recovery & Sleep
-              </h2>
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-4 w-full">
+              <div>
+                <p className="text-xs text-slate-300">General wellness guidance · Not medical advice</p>
+                <h2 className="font-display text-xl sm:text-2xl font-bold mt-1">
+                  Fitness, Recovery & Sleep
+                </h2>
+                <p className="text-xs text-slate-300 mt-1 tabular-nums">
+                  Last 7 days: {fitnessWeekly.sessions} session{fitnessWeekly.sessions === 1 ? '' : 's'} · {fitnessWeekly.minutes} active min
+                </p>
+              </div>
+              <button
+                onClick={() =>
+                  onAskAi('Suggest a balanced 3-day weekly workout plan based on my recent sessions and sleep energy.')
+                }
+                className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                Ask AI Workout Plan
+              </button>
             </div>
           </div>
 
@@ -523,7 +616,7 @@ export const MyLifeView: React.FC<{
                       <LineChart data={sleepData}>
                         <XAxis dataKey="date" tick={{ fill: '#94A3B8', fontSize: 11 }} axisLine={false} tickLine={false} />
                         <YAxis domain={[0, 12]} tick={{ fill: '#94A3B8', fontSize: 11 }} axisLine={false} tickLine={false} width={28} />
-                        <Tooltip contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', borderRadius: 12, color: '#fff', fontSize: 12 }} />
+                        <Tooltip contentStyle={tooltipStyle} />
                         <Line type="monotone" dataKey="sleep" stroke="#10B981" strokeWidth={2.5} dot={{ r: 3 }} />
                       </LineChart>
                     </ResponsiveContainer>
@@ -549,6 +642,7 @@ export const MyLifeView: React.FC<{
                         </div>
                         <button
                           onClick={() => void deleteWorkout(w.id)}
+                          aria-label={`Delete workout ${w.title}`}
                           className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -581,6 +675,10 @@ export const MyLifeView: React.FC<{
               <h2 className="font-display text-xl sm:text-2xl font-bold mt-1">
                 Nutrition, Pantry & AI Cooking Assistant
               </h2>
+              <p className="text-xs text-slate-300 mt-1 tabular-nums">
+                Last 7 days: {nutritionWeekly.count} meal{nutritionWeekly.count === 1 ? '' : 's'} logged
+                {nutritionWeekly.avgDailyCalories > 0 ? ` · ~${nutritionWeekly.avgDailyCalories} kcal/day avg` : ''}
+              </p>
             </div>
           </div>
 
@@ -683,15 +781,19 @@ export const MyLifeView: React.FC<{
                 <button type="submit" className="min-h-[40px] px-3 rounded-xl bg-indigo-600 text-white text-xs font-medium">Add</button>
               </form>
               <div className="space-y-1.5">
-                {pantryItems.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between gap-2 py-1.5">
-                    <button onClick={() => void togglePantryStock(p)} className="flex items-center gap-2 text-left min-w-0">
-                      {p.inStock ? <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> : <Circle className="w-4 h-4 text-slate-400 shrink-0" />}
-                      <span className={`text-xs truncate ${p.inStock ? 'text-slate-900 dark:text-slate-100' : 'line-through text-slate-400'}`}>{p.name}</span>
-                    </button>
-                    <button onClick={() => void deletePantryItem(p.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </div>
-                ))}
+                {pantryItems.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2">No pantry items yet.</p>
+                ) : (
+                  pantryItems.map((p) => (
+                    <div key={p.id} className="flex items-center justify-between gap-2 py-1.5">
+                      <button onClick={() => void togglePantryStock(p)} className="flex items-center gap-2 text-left min-w-0">
+                        {p.inStock ? <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> : <Circle className="w-4 h-4 text-slate-400 shrink-0" />}
+                        <span className={`text-xs truncate ${p.inStock ? 'text-slate-900 dark:text-slate-100' : 'line-through text-slate-400'}`}>{p.name}</span>
+                      </button>
+                      <button onClick={() => void deletePantryItem(p.id)} aria-label={`Delete ${p.name}`} className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                  ))
+                )}
               </div>
             </section>
 
@@ -716,15 +818,19 @@ export const MyLifeView: React.FC<{
                 <button type="submit" className="min-h-[40px] px-3 rounded-xl bg-indigo-600 text-white text-xs font-medium">Add</button>
               </form>
               <div className="space-y-1.5">
-                {groceryItems.map((g) => (
-                  <div key={g.id} className="flex items-center justify-between gap-2 py-1.5">
-                    <button onClick={() => void toggleGroceryChecked(g)} className="flex items-center gap-2 text-left min-w-0">
-                      {g.checked ? <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> : <Circle className="w-4 h-4 text-slate-400 shrink-0" />}
-                      <span className={`text-xs truncate ${g.checked ? 'line-through text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>{g.name}</span>
-                    </button>
-                    <button onClick={() => void deleteGroceryItem(g.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </div>
-                ))}
+                {groceryItems.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2">Grocery list is clear.</p>
+                ) : (
+                  groceryItems.map((g) => (
+                    <div key={g.id} className="flex items-center justify-between gap-2 py-1.5">
+                      <button onClick={() => void toggleGroceryChecked(g)} className="flex items-center gap-2 text-left min-w-0">
+                        {g.checked ? <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" /> : <Circle className="w-4 h-4 text-slate-400 shrink-0" />}
+                        <span className={`text-xs truncate ${g.checked ? 'line-through text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>{g.name}</span>
+                      </button>
+                      <button onClick={() => void deleteGroceryItem(g.id)} aria-label={`Delete ${g.name}`} className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                  ))
+                )}
               </div>
             </section>
 
@@ -772,20 +878,27 @@ export const MyLifeView: React.FC<{
                 </div>
               </form>
               <div className="space-y-2">
-                {meals.map((m) => (
-                  <div key={m.id} className="flex items-center justify-between gap-2 py-1">
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{m.title}</p>
-                      <p className="text-[11px] text-slate-500 capitalize">{m.mealType} · {m.prepMinutes}m</p>
+                {meals.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-2">No meals logged yet.</p>
+                ) : (
+                  meals.map((m) => (
+                    <div key={m.id} className="flex items-center justify-between gap-2 py-1">
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{m.title}</p>
+                        <p className="text-[11px] text-slate-500 capitalize">
+                          {m.mealType} · {m.prepMinutes}m
+                          {m.caloriesEstimate ? ` · ~${m.caloriesEstimate} kcal` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button onClick={() => void toggleMealFavorite(m)} aria-label={`Favorite ${m.title}`} className="min-h-[32px] min-w-[32px] flex items-center justify-center">
+                          <Star className={`w-3.5 h-3.5 ${m.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
+                        </button>
+                        <button onClick={() => void deleteMeal(m.id)} aria-label={`Delete ${m.title}`} className="min-h-[32px] min-w-[32px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button onClick={() => void toggleMealFavorite(m)} aria-label="Toggle favorite">
-                        <Star className={`w-3.5 h-3.5 ${m.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-slate-400'}`} />
-                      </button>
-                      <button onClick={() => void deleteMeal(m.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </section>
           </div>
@@ -918,7 +1031,9 @@ export const MyLifeView: React.FC<{
               <p className="font-mono-num text-2xl font-semibold text-emerald-500 mt-1">
                 ${financeSummary.saved.toFixed(2)}
               </p>
-              <p className="text-[11px] text-slate-500 mt-2">Tracked manually · No automatic charges</p>
+              <p className="text-[11px] text-slate-500 mt-2 tabular-nums">
+                Savings rate {financeSummary.savingsRate}% · Recurring bills ${financeSummary.recurring.toFixed(2)}
+              </p>
             </div>
             <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5">
               <p className="text-xs text-slate-500 dark:text-slate-400">Remaining Budget</p>
@@ -995,20 +1110,38 @@ export const MyLifeView: React.FC<{
             <div className="lg:col-span-7 space-y-5">
               {financeSummary.pie.length > 0 && (
                 <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5">
-                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mb-2">
+                  <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mb-3">
                     Spending by Category
                   </h3>
-                  <div className="h-48">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie data={financeSummary.pie} dataKey="value" nameKey="name" innerRadius={42} outerRadius={72} paddingAngle={3}>
-                          {financeSummary.pie.map((_, idx) => (
-                            <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
-                          ))}
-                        </Pie>
-                        <Tooltip contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', borderRadius: 12, color: '#fff', fontSize: 12 }} />
-                      </PieChart>
-                    </ResponsiveContainer>
+                  <div className="grid sm:grid-cols-2 gap-4 items-center">
+                    <div className="h-44">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie data={financeSummary.pie} dataKey="value" nameKey="name" innerRadius={40} outerRadius={68} paddingAngle={3}>
+                            {financeSummary.pie.map((_, idx) => (
+                              <Cell key={idx} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                            ))}
+                          </Pie>
+                          <Tooltip contentStyle={tooltipStyle} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <ul className="space-y-2 text-xs">
+                      {financeSummary.pie.map((cat, idx) => (
+                        <li key={cat.name} className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-2 text-slate-700 dark:text-slate-300 truncate">
+                            <span
+                              className="w-2.5 h-2.5 rounded-sm shrink-0"
+                              style={{ backgroundColor: CHART_COLORS[idx % CHART_COLORS.length] }}
+                            />
+                            {cat.name}
+                          </span>
+                          <span className="font-mono-num font-medium text-slate-900 dark:text-slate-100">
+                            ${cat.value.toFixed(2)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 </section>
               )}
@@ -1031,7 +1164,7 @@ export const MyLifeView: React.FC<{
                         <span className={`font-mono-num text-sm font-semibold ${ex.entryType === 'savings' ? 'text-emerald-500' : 'text-slate-900 dark:text-slate-100'}`}>
                           {ex.entryType === 'savings' ? '+' : '-'}${ex.amount.toFixed(2)}
                         </span>
-                        <button onClick={() => void deleteExpense(ex.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
+                        <button onClick={() => void deleteExpense(ex.id)} aria-label={`Delete ${ex.title}`} className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
                       </div>
                     </div>
                   ))}
@@ -1108,19 +1241,47 @@ export const MyLifeView: React.FC<{
               </button>
             </form>
 
+            {moodSummary.length > 0 && (
+              <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5 space-y-2.5">
+                <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Mood Trend Summary
+                </h3>
+                <div className="space-y-1.5">
+                  {moodSummary.map(({ mood, count }) => {
+                    const pct = Math.round((count / Math.max(1, journalEntries.length)) * 100);
+                    return (
+                      <div key={mood} className="flex items-center gap-3 text-xs">
+                        <span className="w-20 capitalize text-slate-600 dark:text-slate-400">{mood}</span>
+                        <div className="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div className="h-full rounded-full bg-indigo-500" style={{ width: `${Math.max(6, pct)}%` }} />
+                        </div>
+                        <span className="font-mono-num text-slate-500 w-10 text-right">{count}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             <div className="space-y-3">
-              {journalEntries.map((j) => (
-                <article key={j.id} className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-xs text-slate-500 capitalize">{j.entryType} · {j.mood} · <span className="font-mono-num">{j.date}</span></p>
-                      <h4 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mt-1">{j.title}</h4>
+              {journalEntries.length === 0 ? (
+                <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                  No journal reflections yet. Write a quick gratitude note or daily check-in above.
+                </div>
+              ) : (
+                journalEntries.map((j) => (
+                  <article key={j.id} className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs text-slate-500 capitalize">{j.entryType} · {j.mood} · <span className="font-mono-num">{j.date}</span></p>
+                        <h4 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 mt-1">{j.title}</h4>
+                      </div>
+                      <button onClick={() => void deleteJournalEntry(j.id)} aria-label={`Delete ${j.title}`} className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
                     </div>
-                    <button onClick={() => void deleteJournalEntry(j.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
-                  </div>
-                  <p className="text-sm text-slate-700 dark:text-slate-300 mt-2 leading-relaxed whitespace-pre-wrap">{j.content}</p>
-                </article>
-              ))}
+                    <p className="text-sm text-slate-700 dark:text-slate-300 mt-2 leading-relaxed whitespace-pre-wrap">{j.content}</p>
+                  </article>
+                ))
+              )}
             </div>
           </div>
 
@@ -1198,7 +1359,7 @@ export const MyLifeView: React.FC<{
                           {ev.person ? ` · ${ev.person}` : ''} · <span className="font-mono-num">{ev.date}</span>
                         </p>
                       </div>
-                      <button onClick={() => void deletePersonalEvent(ev.id)} className="text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
+                      <button onClick={() => void deletePersonalEvent(ev.id)} aria-label={`Delete ${ev.title}`} className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>
                     </div>
                   ))}
                 </div>

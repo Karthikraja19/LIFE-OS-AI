@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLifeOS } from '../../context/LifeOSContext';
-import { offsetDateISO, todayISO, type Priority, type TaskItem } from '../../types/lifeos';
+import { offsetDateISO, todayISO, type Priority, type TaskItem, type TaskSubtask } from '../../types/lifeos';
 
 export const PlannerView: React.FC = () => {
   const {
@@ -19,6 +19,7 @@ export const PlannerView: React.FC = () => {
     goals,
     addTask,
     updateTask,
+    toggleTaskCompletion,
     deleteTask,
     addHabit,
     toggleHabitDate,
@@ -40,8 +41,12 @@ export const PlannerView: React.FC = () => {
   const [taskStart, setTaskStart] = useState('');
   const [taskEnd, setTaskEnd] = useState('');
   const [taskRecurring, setTaskRecurring] = useState(false);
+  const [taskRecurrenceRule, setTaskRecurrenceRule] = useState('Daily');
   const [taskConfirmed, setTaskConfirmed] = useState(false);
   const [taskGoalId, setTaskGoalId] = useState('');
+  const [taskSubtasks, setTaskSubtasks] = useState<TaskSubtask[]>([]);
+  const [draftSubtask, setDraftSubtask] = useState('');
+  const [plannerToast, setPlannerToast] = useState<string | null>(null);
 
   const [showHabitForm, setShowHabitForm] = useState(false);
   const [habitTitle, setHabitTitle] = useState('');
@@ -50,10 +55,18 @@ export const PlannerView: React.FC = () => {
   const [habitTime, setHabitTime] = useState('08:00');
   const [formError, setFormError] = useState<string | null>(null);
 
+  const weekRange = useMemo(() => {
+    const base = new Date(`${selectedDate}T12:00:00`);
+    const dayIdx = (base.getDay() + 6) % 7; // Monday = 0
+    const startIso = offsetDateISO(-dayIdx, selectedDate);
+    const endIso = offsetDateISO(6 - dayIdx, selectedDate);
+    return { startIso, endIso };
+  }, [selectedDate]);
+
   const weekDates = useMemo(() => {
     const arr: Array<{ iso: string; day: string; num: string }> = [];
-    for (let i = -2; i <= 4; i += 1) {
-      const iso = offsetDateISO(i);
+    for (let i = 0; i < 7; i += 1) {
+      const iso = offsetDateISO(i, weekRange.startIso);
       const d = new Date(`${iso}T12:00:00`);
       arr.push({
         iso,
@@ -62,16 +75,14 @@ export const PlannerView: React.FC = () => {
       });
     }
     return arr;
-  }, []);
+  }, [weekRange.startIso]);
 
   const filteredTasks = useMemo(() => {
     return tasks
       .filter((t) => {
         if (viewMode === 'day' && t.dueDate !== selectedDate) return false;
         if (viewMode === 'week') {
-          const start = offsetDateISO(-1);
-          const end = offsetDateISO(6);
-          if (t.dueDate < start || t.dueDate > end) return false;
+          if (t.dueDate < weekRange.startIso || t.dueDate > weekRange.endIso) return false;
         }
         if (viewMode === 'month') {
           if (t.dueDate.slice(0, 7) !== selectedDate.slice(0, 7)) return false;
@@ -85,7 +96,7 @@ export const PlannerView: React.FC = () => {
         if (dateCmp !== 0) return dateCmp;
         return (a.startTime || '99:99').localeCompare(b.startTime || '99:99');
       });
-  }, [selectedDate, statusFilter, tasks, viewMode]);
+  }, [selectedDate, statusFilter, tasks, viewMode, weekRange.endIso, weekRange.startIso]);
 
   const conflictIds = useMemo(() => {
     const set = new Set<string>();
@@ -118,8 +129,11 @@ export const PlannerView: React.FC = () => {
     setTaskStart('');
     setTaskEnd('');
     setTaskRecurring(false);
+    setTaskRecurrenceRule('Daily');
     setTaskConfirmed(false);
     setTaskGoalId('');
+    setTaskSubtasks([]);
+    setDraftSubtask('');
     setFormError(null);
   };
 
@@ -133,10 +147,26 @@ export const PlannerView: React.FC = () => {
     setTaskStart(t.startTime || '');
     setTaskEnd(t.endTime || '');
     setTaskRecurring(Boolean(t.isRecurring));
+    setTaskRecurrenceRule(t.recurrenceRule || 'Daily');
     setTaskConfirmed(Boolean(t.isConfirmedAppointment));
     setTaskGoalId(t.goalId || '');
+    setTaskSubtasks(t.subtasks ? [...t.subtasks] : []);
+    setDraftSubtask('');
     setFormError(null);
     setShowTaskForm(true);
+  };
+
+  const handleToggleTask = async (t: TaskItem) => {
+    const res = await toggleTaskCompletion(t);
+    if (res.spawnedDate) {
+      setPlannerToast(`Recurring task scheduled next for ${res.spawnedDate}.`);
+      setTimeout(() => setPlannerToast(null), 3200);
+    }
+  };
+
+  const handleToggleSubtask = async (t: TaskItem, subIdx: number) => {
+    const next = (t.subtasks || []).map((s, idx) => (idx === subIdx ? { ...s, done: !s.done } : s));
+    await updateTask(t.id, { subtasks: next });
   };
 
   const handleSaveTask = async (e: React.FormEvent) => {
@@ -159,8 +189,10 @@ export const PlannerView: React.FC = () => {
         startTime: taskStart,
         endTime: taskEnd,
         isRecurring: taskRecurring,
+        recurrenceRule: taskRecurring ? taskRecurrenceRule : '',
         isConfirmedAppointment: taskConfirmed,
         goalId: taskGoalId,
+        subtasks: taskSubtasks,
       });
     } else {
       await addTask({
@@ -173,9 +205,10 @@ export const PlannerView: React.FC = () => {
         startTime: taskStart,
         endTime: taskEnd,
         isRecurring: taskRecurring,
-        recurrenceRule: taskRecurring ? 'Daily' : '',
+        recurrenceRule: taskRecurring ? taskRecurrenceRule : '',
         isConfirmedAppointment: taskConfirmed,
         goalId: taskGoalId,
+        subtasks: taskSubtasks,
       });
     }
     resetTaskForm();
@@ -223,6 +256,12 @@ export const PlannerView: React.FC = () => {
           New Task
         </button>
       </div>
+
+      {plannerToast && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+          {plannerToast}
+        </div>
+      )}
 
       {/* View Mode & Status Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -327,75 +366,114 @@ export const PlannerView: React.FC = () => {
               {filteredTasks.map((t) => {
                 const done = t.status === 'completed';
                 const hasConflict = conflictIds.has(t.id);
+                const linkedGoal = t.goalId ? goals.find((g) => g.id === t.goalId) : null;
+                const subtasks = t.subtasks || [];
+                const subDone = subtasks.filter((s) => s.done).length;
                 return (
-                  <div key={t.id} className="py-3.5 flex items-start gap-3">
-                    <button
-                      onClick={() => void updateTask(t.id, { status: done ? 'pending' : 'completed' })}
-                      className="min-h-[44px] min-w-[40px] -ml-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-emerald-500 shrink-0"
-                      aria-label={`Mark ${t.title} ${done ? 'pending' : 'complete'}`}
-                    >
-                      {done ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                      ) : (
-                        <Circle className="w-5 h-5" />
-                      )}
-                    </button>
+                  <div key={t.id} className="py-3.5 space-y-2">
+                    <div className="flex items-start gap-3">
+                      <button
+                        onClick={() => void handleToggleTask(t)}
+                        className="min-h-[44px] min-w-[40px] -ml-1 flex items-center justify-center rounded-xl text-slate-400 hover:text-emerald-500 shrink-0"
+                        aria-label={`Mark ${t.title} ${done ? 'pending' : 'complete'}`}
+                      >
+                        {done ? (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                        ) : (
+                          <Circle className="w-5 h-5" />
+                        )}
+                      </button>
 
-                    <button
-                      onClick={() => openEditTask(t)}
-                      className="flex-1 min-w-0 text-left pt-1.5"
-                    >
-                      <div className="flex items-center gap-2">
-                        <p className={`text-sm font-medium truncate ${done ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
-                          {t.title}
-                        </p>
-                        {t.isConfirmedAppointment && (
-                          <Lock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                      <button
+                        onClick={() => openEditTask(t)}
+                        className="flex-1 min-w-0 text-left pt-1.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <p className={`text-sm font-medium truncate ${done ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
+                            {t.title}
+                          </p>
+                          {t.isConfirmedAppointment && (
+                            <Lock className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {t.startTime && (
+                            <>
+                              <span className="font-mono-num">
+                                {t.startTime}
+                                {t.endTime ? `–${t.endTime}` : ''}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span className="font-mono-num">{t.dueDate}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{t.category}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="capitalize">{t.priority}</span>
+                          {t.isRecurring && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{t.recurrenceRule || 'Recurring'}</span>
+                            </>
+                          )}
+                          {linkedGoal && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-indigo-600 dark:text-indigo-400 truncate max-w-[160px]">
+                                Goal: {linkedGoal.title}
+                              </span>
+                            </>
+                          )}
+                          {subtasks.length > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono-num">{subDone}/{subtasks.length} steps</span>
+                            </>
+                          )}
+                          {t.isDemo && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-600 dark:text-amber-400">Sample</span>
+                            </>
+                          )}
+                        </div>
+                        {hasConflict && (
+                          <p className="mt-1 inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Time block overlaps another scheduled task
+                          </p>
                         )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {t.startTime && (
-                          <>
-                            <span className="font-mono-num">
-                              {t.startTime}
-                              {t.endTime ? `–${t.endTime}` : ''}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                          </>
-                        )}
-                        <span className="font-mono-num">{t.dueDate}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{t.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="capitalize">{t.priority}</span>
-                        {t.isRecurring && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>Recurring</span>
-                          </>
-                        )}
-                        {t.isDemo && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-amber-600 dark:text-amber-400">Sample</span>
-                          </>
-                        )}
-                      </div>
-                      {hasConflict && (
-                        <p className="mt-1 inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          Time block overlaps another scheduled task
-                        </p>
-                      )}
-                    </button>
+                      </button>
 
-                    <button
-                      onClick={() => void deleteTask(t.id)}
-                      aria-label={`Delete ${t.title}`}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                      <button
+                        onClick={() => void deleteTask(t.id)}
+                        aria-label={`Delete ${t.title}`}
+                        className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500 shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {subtasks.length > 0 && (
+                      <div className="pl-11 space-y-1">
+                        {subtasks.map((s, si) => (
+                          <button
+                            key={si}
+                            type="button"
+                            onClick={() => void handleToggleSubtask(t, si)}
+                            className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 text-left"
+                          >
+                            {s.done ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            ) : (
+                              <Circle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                            <span className={s.done ? 'line-through text-slate-400' : ''}>{s.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -474,14 +552,23 @@ export const PlannerView: React.FC = () => {
             </p>
           ) : (
             <div className="space-y-4">
-              {habits.map((h) => (
+              {habits.map((h) => {
+                const doneInWeek = last7Days.filter((iso) => h.completedDates.includes(iso)).length;
+                const consistencyPct = Math.round((doneInWeek / 7) * 100);
+                const missedDays = 7 - doneInWeek;
+                return (
                 <div key={h.id} className="pb-4 border-b border-slate-100 dark:border-slate-800/70 last:border-0 last:pb-0">
                   <div className="flex items-center justify-between gap-2 mb-2.5">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{h.title}</p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {h.category} · {h.frequency} · <span className="font-mono-num">{h.streak}d streak</span>
+                        {h.category} · {h.frequency} · <span className="font-mono-num">{h.streak}d streak</span> · <span className="font-mono-num">{consistencyPct}% 7d</span>
                       </p>
+                      {missedDays >= 3 && (
+                        <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                          Missed {missedDays} of last 7 days — consider shrinking the cue or shifting time.
+                        </p>
+                      )}
                     </div>
                     <button
                       onClick={() => void deleteHabit(h.id)}
@@ -512,7 +599,8 @@ export const PlannerView: React.FC = () => {
                     })}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -638,7 +726,55 @@ export const PlannerView: React.FC = () => {
               </div>
             )}
 
-            <div className="flex flex-wrap gap-4 text-xs text-slate-700 dark:text-slate-300">
+            {/* Subtasks editor */}
+            <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Subtasks ({taskSubtasks.length}/12)</p>
+              {taskSubtasks.map((s, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={s.done}
+                    onChange={() =>
+                      setTaskSubtasks((prev) => prev.map((it, i) => (i === idx ? { ...it, done: !it.done } : it)))
+                    }
+                    className="rounded border-slate-400"
+                  />
+                  <span className={`flex-1 text-xs truncate ${s.done ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                    {s.title}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Remove subtask"
+                    onClick={() => setTaskSubtasks((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-slate-400 hover:text-rose-500"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={draftSubtask}
+                  onChange={(e) => setDraftSubtask(e.target.value)}
+                  placeholder="Add subtask step"
+                  className="flex-1 min-h-[38px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-3 text-xs text-slate-900 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!draftSubtask.trim() || taskSubtasks.length >= 12) return;
+                    setTaskSubtasks((prev) => [...prev, { title: draftSubtask.trim(), done: false }]);
+                    setDraftSubtask('');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
               <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
                 <input
                   type="checkbox"
@@ -648,6 +784,17 @@ export const PlannerView: React.FC = () => {
                 />
                 Recurring task
               </label>
+              {taskRecurring && (
+                <select
+                  value={taskRecurrenceRule}
+                  onChange={(e) => setTaskRecurrenceRule(e.target.value)}
+                  className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-2.5 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="Daily">Daily</option>
+                  <option value="Weekdays">Weekdays</option>
+                  <option value="Weekly">Weekly</option>
+                </select>
+              )}
               <label className="inline-flex items-center gap-2 cursor-pointer min-h-[36px]">
                 <input
                   type="checkbox"

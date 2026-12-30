@@ -72,7 +72,9 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
     expenses,
     journalEntries,
     personalEvents,
+    theme,
     updateTask,
+    toggleTaskCompletion,
     toggleHabitDate,
     loadSampleData,
     buildAiContext,
@@ -132,10 +134,24 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
       { domain: 'Life', score: personalScore },
       { domain: 'Learning', score: learningScore },
     ];
-  }, [careRoutines, careerItems, expenses, goals, journalEntries, meals, personalEvents, today, workouts]);
+  }, [careRoutines, careerItems, expenses, goals, habits, journalEntries, meals, personalEvents, today, workouts]);
 
   const completedTodayCount = todayTasks.filter((t) => t.status === 'completed').length;
+  const overdueCount = tasks.filter((t) => t.status !== 'completed' && t.dueDate < today).length;
   const habitsDoneToday = habits.filter((h) => h.completedDates.includes(today)).length;
+  const upcomingEvents = useMemo(() => {
+    const soon = offsetDateISO(7);
+    return personalEvents
+      .filter((e) => e.date >= today && e.date <= soon)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(0, 2);
+  }, [personalEvents, today]);
+  const latestMood = useMemo(() => {
+    const sorted = [...journalEntries]
+      .filter((j) => j.mood)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    return sorted[0]?.mood || null;
+  }, [journalEntries]);
   const avgGoalProgress =
     goals.length > 0
       ? Math.round(goals.reduce((sum, g) => sum + g.progress, 0) / goals.length)
@@ -212,6 +228,30 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
               <div className="font-mono-num text-xl font-semibold text-white">{avgGoalProgress}%</div>
               <div className="text-slate-300 text-xs">Goal pace</div>
             </div>
+            {(overdueCount > 0 || upcomingEvents.length > 0 || latestMood) && (
+              <>
+                <div className="h-8 w-px bg-white/15 hidden sm:block" aria-hidden="true" />
+                <div className="text-xs text-slate-200/90 space-y-0.5">
+                  {overdueCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onAskAi(`Help me triage my ${overdueCount} overdue tasks and reschedule them realistically.`)}
+                      className="block text-amber-300 hover:underline font-medium"
+                    >
+                      {overdueCount} overdue · ask AI to reschedule
+                    </button>
+                  )}
+                  {upcomingEvents.length > 0 && (
+                    <p className="text-slate-300">
+                      Soon: {upcomingEvents[0].title} ({upcomingEvents[0].date.slice(5)})
+                    </p>
+                  )}
+                  {latestMood && (
+                    <p className="text-slate-300 capitalize">Latest mood: {latestMood}</p>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       </section>
@@ -379,7 +419,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
                 {pendingTop3.map((task) => (
                   <div key={task.id} className="py-3.5 flex items-start justify-between gap-3">
                     <button
-                      onClick={() => void updateTask(task.id, { status: 'completed' })}
+                      onClick={() => void toggleTaskCompletion(task)}
                       aria-label={`Complete ${task.title}`}
                       className="min-h-[40px] min-w-[40px] -ml-2 flex items-center justify-center rounded-xl text-slate-400 hover:text-emerald-500 transition-colors shrink-0"
                     >
@@ -445,7 +485,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
                         {t.startTime || 'Anytime'}
                       </div>
                       <button
-                        onClick={() => void updateTask(t.id, { status: done ? 'pending' : 'completed' })}
+                        onClick={() => void toggleTaskCompletion(t)}
                         className="shrink-0 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                         aria-label={`Toggle ${t.title}`}
                       >
@@ -498,10 +538,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onAskAi }) => {
                   <Tooltip
                     cursor={{ fill: 'rgba(99, 102, 241, 0.08)' }}
                     contentStyle={{
-                      backgroundColor: '#0F172A',
-                      borderColor: '#334155',
+                      backgroundColor: theme === 'dark' ? '#0F172A' : '#FFFFFF',
+                      borderColor: theme === 'dark' ? '#334155' : '#E2E8F0',
                       borderRadius: '12px',
-                      color: '#F8FAFC',
+                      color: theme === 'dark' ? '#F8FAFC' : '#0F172A',
                       fontSize: '12px',
                     }}
                   />

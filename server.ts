@@ -3,28 +3,48 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { GoogleGenAI } from '@google/genai';
-import { z } from 'zod';
+import {
+  buildCrossModuleMetrics,
+  buildRelevantContextJson,
+  ChatRequestSchema,
+  ChatResponseSchema,
+  ContextSchema,
+  DailyBriefingSchema,
+  detectIntent,
+  extractJsonObject,
+  GeminiProvider,
+  GoalDecomposeSchema,
+  GoalDecompositionResponseSchema,
+  MealSuggestResponseSchema,
+  MealSuggestSchema,
+  sanitizeProposedActions,
+  SummarizeConversationSchema,
+  tryDeterministicReply,
+  WeeklyReviewSchema,
+} from './server/ai.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
-
-const MODEL_NAME = 'gemini-helium';
+const aiProvider = new GeminiProvider(process.env.GEMINI_API_KEY);
 
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 
-// Simple per-IP rate limiter for AI endpoints
+// Simple per-IP rate limiter with periodic cleanup to avoid unbounded map growth
 const rateBucket = new Map<string, { count: number; resetAt: number }>();
 function checkRateLimit(req: Request, res: Response, limitPerMin = 25): boolean {
-  const ip = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  const ip =
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
   const now = Date.now();
+  if (rateBucket.size > 500) {
+    for (const [key, val] of rateBucket.entries()) {
+      if (val.resetAt <= now) rateBucket.delete(key);
+    }
+  }
   const entry = rateBucket.get(ip);
   if (!entry || entry.resetAt <= now) {
     rateBucket.set(ip, { count: 1, resetAt: now + 60_000 });
@@ -41,7 +61,12 @@ function checkRateLimit(req: Request, res: Response, limitPerMin = 25): boolean 
 function handleAiError(error: unknown, res: Response) {
   const msg = error instanceof Error ? error.message : String(error);
   console.error('[LIFE OS AI Error]:', msg);
-  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403') || msg.includes('401')) {
+  if (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('403') ||
+    msg.includes('401')
+  ) {
     res.status(401).json({
       error: 'The Gemini API key appears invalid or missing. Please verify it in Settings > Secrets.',
     });
@@ -58,90 +83,6 @@ function handleAiError(error: unknown, res: Response) {
   });
 }
 
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  try {
-    return JSON.parse(trimmed) as Record<string, unknown>;
-  } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      try {
-        return JSON.parse(trimmed.slice(start, end + 1)) as Record<string, unknown>;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-}
-
-const ContextSchema = z.object({
-  today: z.string().max(20).optional(),
-  profile: z.record(z.string(), z.unknown()).optional(),
-  goals: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  tasks: z.array(z.record(z.string(), z.unknown())).max(80).optional(),
-  habits: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  careerItems: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  workouts: z.array(z.record(z.string(), z.unknown())).max(30).optional(),
-  bodyLogs: z.array(z.record(z.string(), z.unknown())).max(20).optional(),
-  meals: z.array(z.record(z.string(), z.unknown())).max(30).optional(),
-  pantryItems: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
-  groceryItems: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
-  expenses: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
-  careRoutines: z.array(z.record(z.string(), z.unknown())).max(20).optional(),
-  memories: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-});
-
-const ChatRequestSchema = z.object({
-  message: z.string().min(1).max(2000),
-  history: z
-    .array(
-      z.object({
-        role: z.enum(['user', 'assistant']),
-        content: z.string().max(3000),
-      }),
-    )
-    .max(12)
-    .optional(),
-  context: ContextSchema,
-});
-
-const GoalDecomposeSchema = z.object({
-  title: z.string().min(2).max(140),
-  description: z.string().max(800).optional(),
-  category: z.string().max(40),
-  targetDate: z.string().max(20).optional(),
-  context: ContextSchema.optional(),
-});
-
-const MealSuggestSchema = z.object({
-  ingredients: z.array(z.string().max(60)).max(30),
-  maxMinutes: z.number().min(5).max(180).optional(),
-  mealType: z.enum(['breakfast', 'lunch', 'dinner', 'snack']).optional(),
-  dietaryPreferences: z.string().max(300).optional(),
-  allergies: z.string().max(200).optional(),
-});
-
-function summarizeContext(ctx: z.infer<typeof ContextSchema>): string {
-  const safe = {
-    today: ctx.today || new Date().toISOString().slice(0, 10),
-    profile: ctx.profile || {},
-    goals: (ctx.goals || []).slice(0, 15),
-    tasks: (ctx.tasks || []).slice(0, 25),
-    habits: (ctx.habits || []).slice(0, 15),
-    careerItems: (ctx.careerItems || []).slice(0, 15),
-    workouts: (ctx.workouts || []).slice(0, 10),
-    bodyLogs: (ctx.bodyLogs || []).slice(0, 7),
-    meals: (ctx.meals || []).slice(0, 10),
-    pantryItems: (ctx.pantryItems || []).slice(0, 30),
-    expenses: (ctx.expenses || []).slice(0, 15),
-    careRoutines: (ctx.careRoutines || []).slice(0, 10),
-    memories: (ctx.memories || []).slice(0, 20),
-  };
-  return JSON.stringify(safe);
-}
-
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'life-os-ai' });
 });
@@ -154,36 +95,42 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
     return;
   }
 
-  const { message, history = [], context } = parsed.data;
+  const { message, history = [], conversationSummary = '', context } = parsed.data;
   const today = context.today || new Date().toISOString().slice(0, 10);
+  const intent = detectIntent(message);
 
-  const systemInstruction = `You are the Life Coordinator — the central Personal AI Chief of Staff inside LIFE OS AI.
-You coordinate across 8 specialized domains:
-1. Scheduling Agent (daily plans, conflict detection, protecting rest, never altering confirmed appointments without approval)
-2. Goal Planning Agent (breaking goals into milestones, weekly objectives, daily actions)
-3. Career Coach Agent (skills, projects, certifications, interview prep, AI/ML/Data/Software paths)
-4. Fitness Agent (general wellness, workouts, rest days — never medical diagnosis or unsafe exercises)
-5. Nutrition Agent (meals from pantry, cooking steps, grocery items, respecting allergies and diet)
-6. Personal Care Agent (morning/evening routines, sustainable self-care)
-7. Finance Agent (expense categorization, budget observations — never execute financial transactions)
-8. Life Analytics Agent (honest progress summaries based strictly on logged user data)
+  // Cost optimization: handle simple read-only list lookups deterministically with zero API cost
+  const fastReply = tryDeterministicReply(intent, context);
+  if (fastReply) {
+    res.json(fastReply);
+    return;
+  }
+
+  const relevantContext = buildRelevantContextJson(context, message, intent);
+  const metrics = buildCrossModuleMetrics(context);
+
+  const systemInstruction = `You are the Life Coordinator — the Personal AI Chief of Staff inside LIFE OS AI.
+You coordinate across 8 life domains: Scheduling, Goal Planning, Career Coaching, Fitness & Recovery, Nutrition & Cooking, Personal Care, Finance, and Life Analytics.
+
+DETECTED INTENT: ${intent}
 
 CRITICAL GROUNDING RULES:
-- Use ONLY the actual user data provided in USER_CONTEXT.
-- Never invent completed activities, fake metrics, or pretend sample/demo records (isDemo: true) represent real life history. If records are marked isDemo: true, note clearly when referencing them.
-- Explain clearly WHY you recommend each plan or adjustment.
-- If the user asks to create goals, schedule tasks, add workouts, cook meals, add groceries, save career items, log memories, or add habits, put them inside "proposedActions" so the user can review and click "Approve & Save". NEVER claim they are already saved!
-- Keep "reply" concise, warm, calm, structured with clean plain prose or short bullet points (avoid excessive markdown walls).
+- Use ONLY actual user records in USER_CONTEXT and CROSS_MODULE_METRICS.
+- When evaluating goals or career progress: (1) locate relevant goal(s), (2) check related tasks/career items/habits, (3) highlight incomplete milestones or overdue items, (4) compare actual vs planned pace, (5) recommend concrete next actions.
+- Never invent completed activities, fake metrics, or pretend sample/demo records (isDemo: true) represent real life history. Mention clearly when referencing Sample data.
+- Never execute financial transactions or give medical diagnoses. Respect allergies strictly.
+- When suggesting workspace changes (tasks, goals, habits, workouts, meals, groceries, career items, memories, rescheduling), return them in "proposedActions" for explicit user approval. Never claim they are already saved!
+- Write clean, scannable responses using concise paragraphs, **bold** key labels, and short bullet lists where helpful.
 
-Respond strictly as a JSON object with this schema:
+Respond strictly as a JSON object:
 {
-  "reply": "string — clear, thoughtful guidance referencing real user records and explaining why",
-  "agents": ["array of 1-3 relevant domains used, e.g. Scheduling, Career Coach, Fitness"],
+  "reply": "string — structured, context-aware answer citing real user data and explaining why",
+  "agents": ["1-3 domains used, e.g. Career Coach, Scheduling, Life Analytics"],
   "proposedActions": [
     {
       "id": "short unique id like act_1",
       "type": "create_task | create_goal | create_habit | create_workout | create_meal | create_grocery | create_career_item | create_memory | reschedule_task",
-      "label": "short human-readable summary of the action",
+      "label": "short human-readable summary",
       "payload": { ... fields matching the type ... }
     }
   ]
@@ -204,40 +151,101 @@ Payload shapes for proposedActions:
     .map((m) => `${m.role === 'user' ? 'USER' : 'ASSISTANT'}: ${m.content}`)
     .join('\n');
 
-  const prompt = `TODAY: ${today}\nUSER_CONTEXT: ${summarizeContext(context)}\n\n${transcript ? `RECENT CONVERSATION:\n${transcript}\n\n` : ''}USER REQUEST: ${message}`;
+  const prompt = [
+    `TODAY: ${today}`,
+    `CROSS_MODULE_METRICS: ${JSON.stringify(metrics)}`,
+    `USER_CONTEXT (relevant slice): ${relevantContext}`,
+    conversationSummary ? `CONVERSATION_SUMMARY: ${conversationSummary}` : '',
+    transcript ? `RECENT_MESSAGES:\n${transcript}` : '',
+    `USER REQUEST: ${message}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   try {
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: systemInstruction,
+    const tier = intent === 'plan_day' || intent === 'career' || intent === 'goals' ? 'planning' : 'standard';
+    const result = await aiProvider.complete({
+      systemInstruction,
       input: prompt,
-      generation_config: { thinking_level: 'low' },
-      response_format: { type: 'text', mime_type: 'application/json' },
-      store: false,
+      tier,
     });
 
-    const parsedJson = extractJsonObject(interaction.output_text || '');
-    if (!parsedJson || typeof parsedJson.reply !== 'string') {
+    const parsedJson = extractJsonObject(result.text);
+    if (!parsedJson) {
       res.json({
-        reply: interaction.output_text || 'I analyzed your workspace, though I had trouble formatting structured actions. Please try asking again.',
+        reply:
+          result.text.trim() ||
+          'I reviewed your workspace, though I could not format structured actions. Please try rephrasing your request.',
+        intent,
         agents: ['Life Coordinator'],
         proposedActions: [],
+        modelUsed: result.modelUsed,
+        provider: result.provider,
       });
       return;
     }
 
-    const agents = Array.isArray(parsedJson.agents)
-      ? parsedJson.agents.filter((a): a is string => typeof a === 'string').slice(0, 4)
-      : ['Life Coordinator'];
-    const proposedActions = Array.isArray(parsedJson.proposedActions)
-      ? parsedJson.proposedActions.slice(0, 10)
-      : [];
+    const sanitizedActions = sanitizeProposedActions(parsedJson.proposedActions);
+    const validated = ChatResponseSchema.safeParse({
+      reply: typeof parsedJson.reply === 'string' ? parsedJson.reply : result.text,
+      intent,
+      agents: Array.isArray(parsedJson.agents)
+        ? parsedJson.agents.filter((a): a is string => typeof a === 'string').slice(0, 4)
+        : ['Life Coordinator'],
+      proposedActions: sanitizedActions,
+    });
+
+    if (!validated.success) {
+      res.json({
+        reply:
+          typeof parsedJson.reply === 'string'
+            ? parsedJson.reply
+            : 'I reviewed your workspace, please try again for structured suggestions.',
+        intent,
+        agents: ['Life Coordinator'],
+        proposedActions: sanitizedActions,
+        modelUsed: result.modelUsed,
+        provider: result.provider,
+      });
+      return;
+    }
 
     res.json({
-      reply: parsedJson.reply,
-      agents,
-      proposedActions,
+      ...validated.data,
+      modelUsed: result.modelUsed,
+      provider: result.provider,
     });
+  } catch (error) {
+    handleAiError(error, res);
+  }
+});
+
+app.post('/api/ai/summarize-conversation', async (req: Request, res: Response) => {
+  if (!checkRateLimit(req, res, 15)) return;
+  const parsed = SummarizeConversationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid conversation summary request.' });
+    return;
+  }
+
+  const { previousSummary = '', messages } = parsed.data;
+  const transcript = messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n');
+
+  try {
+    const result = await aiProvider.complete({
+      tier: 'fast',
+      systemInstruction:
+        'Produce a concise rolling memory summary (under 550 characters) preserving user decisions, preferences, goals discussed, and open follow-ups. Return JSON: { "summary": "string" }.',
+      input: `${previousSummary ? `PREVIOUS SUMMARY: ${previousSummary}\n\n` : ''}MESSAGES:\n${transcript}`,
+      jsonSchema: {
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      },
+    });
+    const raw = extractJsonObject(result.text);
+    const summary = typeof raw?.summary === 'string' ? raw.summary.slice(0, 750) : previousSummary;
+    res.json({ summary });
   } catch (error) {
     handleAiError(error, res);
   }
@@ -253,46 +261,43 @@ app.post('/api/ai/daily-briefing', async (req: Request, res: Response) => {
 
   const ctx = parsed.data;
   const today = ctx.today || new Date().toISOString().slice(0, 10);
+  const relevantContext = buildRelevantContextJson(ctx, 'today schedule goals habits events mood', 'plan_day');
+  const metrics = buildCrossModuleMetrics(ctx);
 
   const systemInstruction = `You are LIFE OS AI generating a calm, sharp, actionable Daily Briefing from the user's real workspace data.
-Never invent completed activities or fake appointments. If there are no tasks or goals yet, give encouraging onboarding suggestions to add their first priority.
+Combine tasks (including overdue items), active goals, daily habits, upcoming personal events (birthdays/reminders), recent mood/journal notes, and sleep/energy logs when available.
+Never invent completed activities or fake appointments. If empty, give encouraging onboarding steps.
 Return a strict JSON object:
 {
-  "headline": "short 1-sentence morning/afternoon/evening summary",
-  "priorities": ["up to 3 concrete priority recommendations referencing real items when available"],
-  "conflicts": ["any time-block overlaps detected today, or empty array"],
-  "suggestions": ["2 practical cross-module tips (energy, career, meals, rest) explaining why"]
+  "headline": "short 1-sentence summary referencing real progress or schedule",
+  "priorities": ["up to 3 concrete priority recommendations referencing real items"],
+  "conflicts": ["any time-block overlaps or overdue warnings detected today, or empty array"],
+  "suggestions": ["2 practical cross-module tips (energy, career, meals, personal events, rest) explaining why"]
 }`;
 
   try {
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: systemInstruction,
-      input: `TODAY: ${today}\nUSER_CONTEXT: ${summarizeContext(ctx)}`,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            headline: { type: 'string' },
-            priorities: { type: 'array', items: { type: 'string' } },
-            conflicts: { type: 'array', items: { type: 'string' } },
-            suggestions: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['headline', 'priorities', 'conflicts', 'suggestions'],
+    const result = await aiProvider.complete({
+      tier: 'standard',
+      systemInstruction,
+      input: `TODAY: ${today}\nMETRICS: ${JSON.stringify(metrics)}\nUSER_CONTEXT: ${relevantContext}`,
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          headline: { type: 'string' },
+          priorities: { type: 'array', items: { type: 'string' } },
+          conflicts: { type: 'array', items: { type: 'string' } },
+          suggestions: { type: 'array', items: { type: 'string' } },
         },
+        required: ['headline', 'priorities', 'conflicts', 'suggestions'],
       },
-      store: false,
     });
 
-    const data = extractJsonObject(interaction.output_text || '');
-    if (!data) {
+    const data = DailyBriefingSchema.safeParse(extractJsonObject(result.text));
+    if (!data.success) {
       res.status(502).json({ error: 'Could not format daily briefing.' });
       return;
     }
-    res.json(data);
+    res.json(data.data);
   } catch (error) {
     handleAiError(error, res);
   }
@@ -310,7 +315,7 @@ app.post('/api/ai/decompose-goal', async (req: Request, res: Response) => {
   const today = context?.today || new Date().toISOString().slice(0, 10);
 
   const systemInstruction = `You are the Goal Planning Agent inside LIFE OS AI.
-Turn a high-level goal into concrete, measurable milestones, weekly objectives, and initial daily tasks the user can review and edit before saving.
+Turn a high-level goal into concrete, measurable milestones, weekly objectives, and initial daily tasks tailored to the user's profile and current schedule.
 Return strict JSON:
 {
   "rationale": "1-2 sentences explaining how this plan paces progress sustainably",
@@ -320,57 +325,51 @@ Return strict JSON:
 }`;
 
   try {
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: systemInstruction,
+    const result = await aiProvider.complete({
+      tier: 'planning',
+      systemInstruction,
       input: `TODAY: ${today}\nGOAL: ${title}\nCATEGORY: ${category}\nTARGET DATE: ${targetDate || '60-90 days'}\nDETAILS: ${description}\nUSER PROFILE: ${JSON.stringify(context?.profile || {})}`,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            rationale: { type: 'string' },
-            milestones: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  dueDate: { type: 'string' },
-                  done: { type: 'boolean' },
-                },
-                required: ['title', 'dueDate', 'done'],
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          rationale: { type: 'string' },
+          milestones: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                dueDate: { type: 'string' },
+                done: { type: 'boolean' },
               },
-            },
-            weeklyObjectives: { type: 'array', items: { type: 'string' } },
-            dailyTasks: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  priority: { type: 'string' },
-                  startTime: { type: 'string' },
-                  endTime: { type: 'string' },
-                },
-                required: ['title', 'priority'],
-              },
+              required: ['title', 'dueDate', 'done'],
             },
           },
-          required: ['rationale', 'milestones', 'weeklyObjectives', 'dailyTasks'],
+          weeklyObjectives: { type: 'array', items: { type: 'string' } },
+          dailyTasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                priority: { type: 'string' },
+                startTime: { type: 'string' },
+                endTime: { type: 'string' },
+              },
+              required: ['title', 'priority'],
+            },
+          },
         },
+        required: ['rationale', 'milestones', 'weeklyObjectives', 'dailyTasks'],
       },
-      store: false,
     });
 
-    const data = extractJsonObject(interaction.output_text || '');
-    if (!data) {
+    const data = GoalDecompositionResponseSchema.safeParse(extractJsonObject(result.text));
+    if (!data.success) {
       res.status(502).json({ error: 'Could not generate goal roadmap.' });
       return;
     }
-    res.json(data);
+    res.json(data.data);
   } catch (error) {
     handleAiError(error, res);
   }
@@ -384,7 +383,13 @@ app.post('/api/ai/suggest-meals', async (req: Request, res: Response) => {
     return;
   }
 
-  const { ingredients, maxMinutes = 30, mealType = 'dinner', dietaryPreferences = '', allergies = '' } = parsed.data;
+  const {
+    ingredients,
+    maxMinutes = 30,
+    mealType = 'dinner',
+    dietaryPreferences = '',
+    allergies = '',
+  } = parsed.data;
 
   const systemInstruction = `You are the Nutrition & Cooking Assistant inside LIFE OS AI.
 Suggest practical, appetizing recipes based on available ingredients, time budget, dietary preferences, and strictly avoiding any listed allergies.
@@ -403,45 +408,39 @@ Return strict JSON:
 }`;
 
   try {
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: systemInstruction,
+    const result = await aiProvider.complete({
+      tier: 'standard',
+      systemInstruction,
       input: `MEAL TYPE: ${mealType}\nMAX TIME: ${maxMinutes} minutes\nAVAILABLE INGREDIENTS: ${ingredients.join(', ')}\nDIETARY PREFERENCES: ${dietaryPreferences || 'None specified'}\nALLERGIES (STRICTLY AVOID): ${allergies || 'None listed'}`,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            recipes: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  prepMinutes: { type: 'number' },
-                  caloriesEstimate: { type: 'number' },
-                  usedIngredients: { type: 'array', items: { type: 'string' } },
-                  missingIngredients: { type: 'array', items: { type: 'string' } },
-                  steps: { type: 'array', items: { type: 'string' } },
-                },
-                required: ['title', 'prepMinutes', 'caloriesEstimate', 'usedIngredients', 'missingIngredients', 'steps'],
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          recipes: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string' },
+                prepMinutes: { type: 'number' },
+                caloriesEstimate: { type: 'number' },
+                usedIngredients: { type: 'array', items: { type: 'string' } },
+                missingIngredients: { type: 'array', items: { type: 'string' } },
+                steps: { type: 'array', items: { type: 'string' } },
               },
+              required: ['title', 'prepMinutes', 'caloriesEstimate', 'usedIngredients', 'missingIngredients', 'steps'],
             },
           },
-          required: ['recipes'],
         },
+        required: ['recipes'],
       },
-      store: false,
     });
 
-    const data = extractJsonObject(interaction.output_text || '');
-    if (!data) {
+    const data = MealSuggestResponseSchema.safeParse(extractJsonObject(result.text));
+    if (!data.success) {
       res.status(502).json({ error: 'Could not suggest meals.' });
       return;
     }
-    res.json(data);
+    res.json(data.data);
   } catch (error) {
     handleAiError(error, res);
   }
@@ -456,53 +455,144 @@ app.post('/api/ai/weekly-review', async (req: Request, res: Response) => {
   }
 
   const ctx = parsed.data;
+  const metrics = buildCrossModuleMetrics(ctx);
+  const relevantContext = buildRelevantContextJson(ctx, 'weekly review goals tasks habits mood workouts spending', 'general');
+
   const systemInstruction = `You are the Life Analytics Agent inside LIFE OS AI.
-Generate an honest, encouraging weekly progress report strictly from the logged data in USER_CONTEXT. Never fabricate metrics or completed items. Distinguish demo items (isDemo: true) if present.
+Generate an honest, encouraging weekly progress report strictly from the logged data in USER_CONTEXT and METRICS.
+Explicitly compare planned vs actual progress (tasks completed vs due/overdue, habit streaks, goal progress vs target dates, logged spending vs budget, mood trends). Never fabricate metrics. Distinguish sample items (isDemo: true).
 Return strict JSON:
 {
-  "summary": "2-3 sentence honest overview of momentum",
+  "summary": "2-3 sentence honest overview comparing planned vs actual momentum",
   "wins": ["up to 3 concrete wins grounded in data"],
   "gaps": ["up to 3 areas needing attention or balance"],
   "nextWeekFocus": ["3 actionable recommendations explaining why"]
 }`;
 
   try {
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      system_instruction: systemInstruction,
-      input: `USER_CONTEXT: ${summarizeContext(ctx)}`,
-      generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string' },
-            wins: { type: 'array', items: { type: 'string' } },
-            gaps: { type: 'array', items: { type: 'string' } },
-            nextWeekFocus: { type: 'array', items: { type: 'string' } },
-          },
-          required: ['summary', 'wins', 'gaps', 'nextWeekFocus'],
+    const result = await aiProvider.complete({
+      tier: 'planning',
+      systemInstruction,
+      input: `METRICS: ${JSON.stringify(metrics)}\nUSER_CONTEXT: ${relevantContext}`,
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string' },
+          wins: { type: 'array', items: { type: 'string' } },
+          gaps: { type: 'array', items: { type: 'string' } },
+          nextWeekFocus: { type: 'array', items: { type: 'string' } },
         },
+        required: ['summary', 'wins', 'gaps', 'nextWeekFocus'],
       },
-      store: false,
     });
 
-    const data = extractJsonObject(interaction.output_text || '');
-    if (!data) {
+    const data = WeeklyReviewSchema.safeParse(extractJsonObject(result.text));
+    if (!data.success) {
       res.status(502).json({ error: 'Could not generate weekly review.' });
       return;
     }
-    res.json(data);
+    res.json(data.data);
   } catch (error) {
     handleAiError(error, res);
   }
 });
 
+const VITE_NOOP_CLIENT = `
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+let lastInsertedStyle;
+function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    const cspNonce = document.querySelector("meta[property=csp-nonce]")?.nonce;
+    if (cspNonce) style.setAttribute("nonce", cspNonce);
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => {
+        lastInsertedStyle = undefined;
+      }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document
+      .querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]')
+      .forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+class ErrorOverlay extends HTMLElement {
+  constructor(err) {
+    super();
+    this.textContent = err && err.message ? err.message : String(err || "");
+  }
+  close() {
+    this.parentNode?.removeChild(this);
+  }
+}
+if (globalThis.customElements && !globalThis.customElements.get("vite-error-overlay")) {
+  globalThis.customElements.define("vite-error-overlay", ErrorOverlay);
+}
+export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle };
+`.trimStart();
+
 // Mount Vite in dev or static dist in production
 async function startServer() {
   if (!isProduction) {
+    // Vite 8 in middlewareMode with ws/hmr disabled still serves /@vite/client
+    // hardcoded to open a WebSocket on port 24678, which throws
+    // "WebSocket closed without opened." when no WS server is attached.
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(VITE_NOOP_CLIENT);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false, ws: false },

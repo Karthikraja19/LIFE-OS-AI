@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   Circle,
   Compass,
+  MessageSquare,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -67,15 +69,27 @@ function ProgressRing({ progress }: { progress: number }) {
   );
 }
 
-export const GoalsView: React.FC = () => {
-  const { goals, addGoal, updateGoal, deleteGoal, addTask, buildAiContext } = useLifeOS();
+function computePacePercent(startDate?: string, targetDate?: string): number | null {
+  if (!startDate || !targetDate || targetDate <= startDate) return null;
+  const start = new Date(`${startDate}T12:00:00`).getTime();
+  const end = new Date(`${targetDate}T12:00:00`).getTime();
+  const now = new Date().getTime();
+  if (now <= start) return 0;
+  if (now >= end) return 100;
+  return Math.round(((now - start) / (end - start)) * 100);
+}
+
+export const GoalsView: React.FC<{ onAskAi?: (prefill: string) => void }> = ({ onAskAi }) => {
+  const { goals, tasks, addGoal, updateGoal, deleteGoal, addTask, buildAiContext } = useLifeOS();
   const [catFilter, setCatFilter] = useState<'All' | GoalCategory>('All');
   const [showModal, setShowModal] = useState(false);
+  const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
   const [desc, setDesc] = useState('');
   const [category, setCategory] = useState<GoalCategory>('Career');
   const [priority, setPriority] = useState<Priority>('high');
+  const [status, setStatus] = useState<GoalItem['status']>('active');
   const [targetDate, setTargetDate] = useState(offsetDateISO(90));
   const [reviewFreq, setReviewFreq] = useState<'daily' | 'weekly' | 'monthly'>('weekly');
   const [milestones, setMilestones] = useState<GoalMilestone[]>([]);
@@ -126,46 +140,91 @@ export const GoalsView: React.FC = () => {
     }
   };
 
+  const resetModal = () => {
+    setEditingGoalId(null);
+    setTitle('');
+    setDesc('');
+    setCategory('Career');
+    setPriority('high');
+    setStatus('active');
+    setTargetDate(offsetDateISO(90));
+    setReviewFreq('weekly');
+    setMilestones([]);
+    setDraftMilestone('');
+    setAiPlan(null);
+    setAiError(null);
+  };
+
+  const openEditGoal = (g: GoalItem) => {
+    setEditingGoalId(g.id);
+    setTitle(g.title);
+    setDesc(g.description || '');
+    setCategory(g.category);
+    setPriority(g.priority);
+    setStatus(g.status);
+    setTargetDate(g.targetDate || offsetDateISO(90));
+    setReviewFreq(g.reviewFrequency || 'weekly');
+    setMilestones(g.milestones ? g.milestones.map((m) => ({ ...m })) : []);
+    setDraftMilestone('');
+    setAiPlan(null);
+    setAiError(null);
+    setShowModal(true);
+  };
+
   const handleSaveGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setAiError('Please enter a goal title.');
       return;
     }
-    const goalId = await addGoal({
-      title: title.trim(),
-      description: desc.trim(),
-      category,
-      startDate: todayISO(),
-      targetDate,
-      priority,
-      status: 'active',
-      progress: 0,
-      reviewFrequency: reviewFreq,
-      milestones,
-    });
 
-    if (saveTasksToo && aiPlan && aiPlan.dailyTasks.length > 0) {
-      for (const dt of aiPlan.dailyTasks.slice(0, 3)) {
-        await addTask({
-          title: dt.title,
-          description: `Daily action for goal: ${title.trim()}`,
-          category,
-          priority: dt.priority,
-          status: 'pending',
-          dueDate: todayISO(),
-          startTime: dt.startTime || '',
-          endTime: dt.endTime || '',
-          goalId,
-        });
+    const doneCount = milestones.filter((m) => m.done).length;
+    const computedProgress = milestones.length > 0 ? Math.round((doneCount / milestones.length) * 100) : 0;
+
+    if (editingGoalId) {
+      await updateGoal(editingGoalId, {
+        title: title.trim(),
+        description: desc.trim(),
+        category,
+        targetDate,
+        priority,
+        status: computedProgress === 100 ? 'completed' : status,
+        progress: computedProgress,
+        reviewFrequency: reviewFreq,
+        milestones,
+      });
+    } else {
+      const goalId = await addGoal({
+        title: title.trim(),
+        description: desc.trim(),
+        category,
+        startDate: todayISO(),
+        targetDate,
+        priority,
+        status,
+        progress: computedProgress,
+        reviewFrequency: reviewFreq,
+        milestones,
+      });
+
+      if (saveTasksToo && aiPlan && aiPlan.dailyTasks.length > 0) {
+        for (const dt of aiPlan.dailyTasks.slice(0, 3)) {
+          await addTask({
+            title: dt.title,
+            description: `Daily action for goal: ${title.trim()}`,
+            category,
+            priority: dt.priority,
+            status: 'pending',
+            dueDate: todayISO(),
+            startTime: dt.startTime || '',
+            endTime: dt.endTime || '',
+            goalId,
+          });
+        }
       }
     }
 
-    setTitle('');
-    setDesc('');
-    setMilestones([]);
-    setAiPlan(null);
-    setAiError(null);
+    resetModal();
     setShowModal(false);
   };
 
@@ -182,7 +241,10 @@ export const GoalsView: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setShowModal(true)}
+          onClick={() => {
+            resetModal();
+            setShowModal(true);
+          }}
           className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -222,7 +284,12 @@ export const GoalsView: React.FC = () => {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {filtered.map((g) => (
+          {filtered.map((g) => {
+            const linkedTasks = tasks.filter((t) => t.goalId === g.id);
+            const linkedDone = linkedTasks.filter((t) => t.status === 'completed').length;
+            const pacePct = computePacePercent(g.startDate, g.targetDate);
+            const behindPace = pacePct !== null && g.progress + 15 < pacePct && g.status === 'active';
+            return (
             <article
               key={g.id}
               className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#121826] p-5 sm:p-6 flex flex-col justify-between gap-4"
@@ -245,6 +312,13 @@ export const GoalsView: React.FC = () => {
                         {g.description}
                       </p>
                     )}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                      {linkedTasks.length > 0 ? `${linkedDone}/${linkedTasks.length} linked tasks done` : 'No linked tasks yet'}
+                      {pacePct !== null && ` · Planned pace ${pacePct}%`}
+                      {behindPace && (
+                        <span className="text-amber-600 dark:text-amber-400"> · Slightly behind pace</span>
+                      )}
+                    </p>
                   </div>
                   <ProgressRing progress={g.progress} />
                 </div>
@@ -277,20 +351,44 @@ export const GoalsView: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800/70">
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800/70">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400 capitalize">
                   {g.status} · Review {g.reviewFrequency || 'weekly'}
                 </span>
-                <button
-                  onClick={() => void deleteGoal(g.id)}
-                  aria-label={`Delete goal ${g.title}`}
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {onAskAi && (
+                    <button
+                      onClick={() =>
+                        onAskAi(
+                          `Review my goal "${g.title}" (${g.progress}% complete, target ${g.targetDate || 'open'}) and suggest the best next steps and daily tasks.`,
+                        )
+                      }
+                      aria-label={`Ask AI about ${g.title}`}
+                      className="min-h-[36px] px-2.5 inline-flex items-center gap-1 rounded-xl text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      AI
+                    </button>
+                  )}
+                  <button
+                    onClick={() => openEditGoal(g)}
+                    aria-label={`Edit goal ${g.title}`}
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-indigo-500"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => void deleteGoal(g.id)}
+                    aria-label={`Delete goal ${g.title}`}
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-500"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -303,7 +401,7 @@ export const GoalsView: React.FC = () => {
           >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Create Goal & Action Plan
+                {editingGoalId ? 'Edit Goal & Milestones' : 'Create Goal & Action Plan'}
               </h3>
               <button
                 type="button"
@@ -363,16 +461,29 @@ export const GoalsView: React.FC = () => {
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <select
-                value={reviewFreq}
-                onChange={(e) => setReviewFreq(e.target.value as 'daily' | 'weekly' | 'monthly')}
-                className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-3 text-xs text-slate-900 dark:text-slate-100"
-              >
-                <option value="daily">Daily review</option>
-                <option value="weekly">Weekly review</option>
-                <option value="monthly">Monthly review</option>
-              </select>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-2">
+                <select
+                  value={reviewFreq}
+                  onChange={(e) => setReviewFreq(e.target.value as 'daily' | 'weekly' | 'monthly')}
+                  className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-3 text-xs text-slate-900 dark:text-slate-100"
+                >
+                  <option value="daily">Daily review</option>
+                  <option value="weekly">Weekly review</option>
+                  <option value="monthly">Monthly review</option>
+                </select>
+                {editingGoalId && (
+                  <select
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as GoalItem['status'])}
+                    className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-[#0B0F1A] px-3 text-xs text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="active">Active</option>
+                    <option value="paused">Paused</option>
+                    <option value="completed">Completed</option>
+                  </select>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -474,7 +585,7 @@ export const GoalsView: React.FC = () => {
                 type="submit"
                 className="min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium"
               >
-                Save Goal
+                {editingGoalId ? 'Save Changes' : 'Save Goal'}
               </button>
             </div>
           </form>
