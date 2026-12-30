@@ -1,0 +1,6 @@
+{
+  "name": "LIFE OS AI",
+  "description": "Your mobile-first personal AI chief of staff for daily planning, goals, habits, career growth, fitness, nutrition, personal care, finance, and life reflections.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

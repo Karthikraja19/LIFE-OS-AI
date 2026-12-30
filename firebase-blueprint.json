@@ -1,0 +1,368 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user preferences, profile, and assistant configuration isolated per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "targetRole": { "type": "string", "maxLength": 120 },
+        "currentSkills": { "type": "string", "maxLength": 600 },
+        "dietaryPreferences": { "type": "string", "maxLength": 300 },
+        "allergies": { "type": "string", "maxLength": 200 },
+        "wakeTime": { "type": "string", "maxLength": 16 },
+        "sleepTime": { "type": "string", "maxLength": 16 },
+        "quietHoursStart": { "type": "string", "maxLength": 16 },
+        "quietHoursEnd": { "type": "string", "maxLength": 16 },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "memoryEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "notificationFrequency": { "type": "string", "enum": ["low", "balanced", "proactive"] },
+        "monthlyBudget": { "type": "number" },
+        "demoSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "theme", "memoryEnabled", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Personal or professional goal with bounded milestones and progress.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["Career", "Education", "Fitness", "Health", "Finance", "Personal development", "Relationships", "Lifestyle", "Hobbies"] },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "targetDate": { "type": "string", "maxLength": 20 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["active", "paused", "completed"] },
+        "progress": { "type": "number" },
+        "reviewFrequency": { "type": "string", "enum": ["daily", "weekly", "monthly"] },
+        "milestones": { "type": "array" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "priority", "status", "progress", "milestones", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Time-blocked task, reminder, or recurring planner item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 800 },
+        "category": { "type": "string", "maxLength": 40 },
+        "priority": { "type": "string", "enum": ["high", "medium", "low"] },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "isRecurring": { "type": "boolean" },
+        "recurrenceRule": { "type": "string", "maxLength": 40 },
+        "isConfirmedAppointment": { "type": "boolean" },
+        "goalId": { "type": "string", "maxLength": 128 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "priority", "status", "dueDate", "createdAt", "updatedAt"]
+    },
+    "Habit": {
+      "title": "Habit",
+      "description": "Recurring habit or routine with completion history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "frequency": { "type": "string", "enum": ["daily", "weekdays", "weekly"] },
+        "targetTime": { "type": "string", "maxLength": 16 },
+        "streak": { "type": "number" },
+        "bestStreak": { "type": "number" },
+        "completedDates": { "type": "array" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "frequency", "streak", "completedDates", "createdAt", "updatedAt"]
+    },
+    "CareerItem": {
+      "title": "CareerItem",
+      "description": "Skill, certification, portfolio project, resume item, or job application.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 160 },
+        "itemType": { "type": "string", "enum": ["skill", "certification", "project", "application", "interview", "resume"] },
+        "status": { "type": "string", "enum": ["planned", "active", "completed", "applied", "interviewing", "offer"] },
+        "progress": { "type": "number" },
+        "targetDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "itemType", "status", "progress", "createdAt", "updatedAt"]
+    },
+    "Workout": {
+      "title": "Workout",
+      "description": "Logged or planned workout session.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "workoutType": { "type": "string", "enum": ["strength", "cardio", "mobility", "yoga", "walk", "rest"] },
+        "durationMinutes": { "type": "number" },
+        "intensity": { "type": "string", "enum": ["low", "moderate", "high"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "exercisesSummary": { "type": "string", "maxLength": 600 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "workoutType", "durationMinutes", "intensity", "date", "createdAt"]
+    },
+    "BodyLog": {
+      "title": "BodyLog",
+      "description": "Daily weight, sleep, and energy wellness check-in.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 20 },
+        "weightKg": { "type": "number" },
+        "sleepHours": { "type": "number" },
+        "energyLevel": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "date", "sleepHours", "energyLevel", "createdAt"]
+    },
+    "Meal": {
+      "title": "Meal",
+      "description": "Planned or logged meal entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "mealType": { "type": "string", "enum": ["breakfast", "lunch", "dinner", "snack"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "ingredientsSummary": { "type": "string", "maxLength": 600 },
+        "prepMinutes": { "type": "number" },
+        "caloriesEstimate": { "type": "number" },
+        "isFavorite": { "type": "boolean" },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "mealType", "date", "prepMinutes", "createdAt"]
+    },
+    "PantryItem": {
+      "title": "PantryItem",
+      "description": "Ingredient currently available in pantry or fridge.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 40 },
+        "quantity": { "type": "string", "maxLength": 40 },
+        "inStock": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "inStock", "createdAt", "updatedAt"]
+    },
+    "GroceryItem": {
+      "title": "GroceryItem",
+      "description": "Shopping list item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 40 },
+        "quantity": { "type": "string", "maxLength": 40 },
+        "checked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "checked", "createdAt"]
+    },
+    "CareRoutine": {
+      "title": "CareRoutine",
+      "description": "Morning, evening, skincare, haircare, grooming, or self-care routine.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "period": { "type": "string", "enum": ["morning", "evening", "weekly"] },
+        "category": { "type": "string", "enum": ["skincare", "haircare", "grooming", "hygiene", "self-care"] },
+        "stepsSummary": { "type": "string", "maxLength": 500 },
+        "completedDates": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "period", "category", "completedDates", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Logged expense, bill, subscription, or savings entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "category": { "type": "string", "maxLength": 40 },
+        "entryType": { "type": "string", "enum": ["expense", "subscription", "bill", "savings"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "isDemo": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "amount", "category", "entryType", "date", "createdAt"]
+    },
+    "JournalEntry": {
+      "title": "JournalEntry",
+      "description": "Personal reflection, gratitude entry, or life check-in.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 140 },
+        "content": { "type": "string", "maxLength": 2500 },
+        "entryType": { "type": "string", "enum": ["journal", "gratitude", "reflection", "travel", "hobby"] },
+        "mood": { "type": "string", "enum": ["calm", "energized", "focused", "tired", "grateful", "stressed"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "content", "entryType", "date", "createdAt"]
+    },
+    "PersonalEvent": {
+      "title": "PersonalEvent",
+      "description": "Important dates, birthdays, anniversaries, family & friend reminders.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "person": { "type": "string", "maxLength": 100 },
+        "eventType": { "type": "string", "enum": ["birthday", "anniversary", "gathering", "travel", "reminder"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "eventType", "date", "createdAt"]
+    },
+    "AiMemory": {
+      "title": "AiMemory",
+      "description": "User-visible, editable, and deletable persistent AI memory items.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["profile", "preference", "goal", "routine", "diet", "career"] },
+        "label": { "type": "string", "maxLength": 100 },
+        "value": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "label", "value", "createdAt", "updatedAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "AI Life Coordinator conversation thread metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Message inside a user's AI conversation, including proposed actions awaiting approval.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "maxLength": 6000 },
+        "agents": { "type": "array" },
+        "proposedActions": { "type": "array" },
+        "actionsStatus": { "type": "string", "enum": ["none", "pending", "approved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "actionsStatus", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and private preferences."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "User goals and bounded milestones."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "User tasks and time-blocked schedule items."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/Habit" },
+      "description": "User recurring habits."
+    },
+    "/users/{userId}/careerItems/{itemId}": {
+      "schema": { "$ref": "#/entities/CareerItem" },
+      "description": "Career roadmap, skills, projects, and applications."
+    },
+    "/users/{userId}/workouts/{workoutId}": {
+      "schema": { "$ref": "#/entities/Workout" },
+      "description": "Workout history and plans."
+    },
+    "/users/{userId}/bodyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/BodyLog" },
+      "description": "Weight, sleep, and energy logs."
+    },
+    "/users/{userId}/meals/{mealId}": {
+      "schema": { "$ref": "#/entities/Meal" },
+      "description": "Meal plans and favorites."
+    },
+    "/users/{userId}/pantryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PantryItem" },
+      "description": "Pantry inventory."
+    },
+    "/users/{userId}/groceryItems/{itemId}": {
+      "schema": { "$ref": "#/entities/GroceryItem" },
+      "description": "Grocery shopping list."
+    },
+    "/users/{userId}/careRoutines/{routineId}": {
+      "schema": { "$ref": "#/entities/CareRoutine" },
+      "description": "Morning, evening, skincare, and grooming routines."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Expenses, bills, subscriptions, and savings."
+    },
+    "/users/{userId}/journalEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/JournalEntry" },
+      "description": "Reflections, gratitude, and journal entries."
+    },
+    "/users/{userId}/personalEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/PersonalEvent" },
+      "description": "Birthdays, family events, and reminders."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiMemory" },
+      "description": "Persistent user-controlled AI memories."
+    },
+    "/users/{userId}/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "AI chat conversation threads."
+    },
+    "/users/{userId}/conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "AI conversation messages with action proposals."
+    }
+  }
+}
