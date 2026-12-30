@@ -35,6 +35,9 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
+    if (!data.error && (res.status === 502 || res.status === 503 || res.status === 504)) {
+      throw new Error('The AI service timed out or is temporarily unavailable. Please try again.');
+    }
     throw new Error(data.error || `Request failed with status ${res.status}`);
   }
   return data;

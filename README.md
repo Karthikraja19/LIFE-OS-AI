@@ -156,8 +156,9 @@ methods and updates the conversation message status.
   Firebase credentials and does not directly write user records.
 - AI routes use per-IP rate limiting and a 1 MB Express request body limit.
 
-See [security_spec.md](./security_spec.md) for the security invariants and the
-[high-level design](./HIGH_LEVEL_DESIGN.md) for component and data-flow details.
+See [security_spec.md](./security_spec.md) for the security invariants, the
+[High-Level Design](./HLD.md) for the complete architecture overview, and the
+[Low-Level Design](./LLD.md) for module-level contracts, schemas, and algorithms.
 
 ## PWA Behavior
 

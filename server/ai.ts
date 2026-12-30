@@ -25,18 +25,25 @@ export interface AiProvider {
   complete(req: AiCompletionRequest): Promise<AiCompletionResponse>;
 }
 
-const DEFAULT_MODEL = 'gemini-helium';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+const REQUEST_TIMEOUT_MS = 20_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isRetryableError(error: unknown): boolean {
+  const name = error instanceof Error ? error.name : '';
   const msg = error instanceof Error ? error.message : String(error);
   if (
+    name === 'APIConnectionTimeoutError' ||
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    msg.includes('timed out') ||
     msg.includes('API_KEY_INVALID') ||
     msg.includes('PERMISSION_DENIED') ||
     msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('RateLimit') ||
     msg.includes('400') ||
     msg.includes('401') ||
     msg.includes('403') ||
@@ -51,24 +58,39 @@ function isRetryableError(error: unknown): boolean {
     msg.includes('503') ||
     msg.includes('504') ||
     msg.includes('ECONNRESET') ||
-    msg.includes('ETIMEDOUT') ||
     msg.includes('fetch failed')
   );
 }
 
 export class GeminiProvider implements AiProvider {
   readonly name = 'gemini' as const;
-  private client: GoogleGenAI;
+  private client: GoogleGenAI | null;
+  private hasApiKey: boolean;
 
   constructor(apiKey?: string) {
-    this.client = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+    this.hasApiKey = Boolean(apiKey && apiKey.trim().length > 0);
+    this.client = this.hasApiKey
+      ? new GoogleGenAI({
+          apiKey,
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        })
+      : null;
   }
 
   async complete(req: AiCompletionRequest): Promise<AiCompletionResponse> {
-    const thinkingLevel = req.tier === 'fast' ? 'minimal' : req.tier === 'planning' ? 'medium' : 'low';
+    if (!this.client || !this.hasApiKey) {
+      throw new Error('MISSING_GEMINI_API_KEY');
+    }
+
+    const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+    // 'gemini-3.5-flash-lite' responds fastest with 'minimal'/'low' thinking;
+    // keep planning fast enough to stay well inside proxy timeouts.
+    const thinkingLevel =
+      req.tier === 'fast'
+        ? 'minimal'
+        : req.tier === 'planning' && model !== 'gemini-3.5-flash-lite'
+          ? 'medium'
+          : 'low';
     const responseFormat = req.jsonSchema
       ? { type: 'text' as const, mime_type: 'application/json' as const, schema: req.jsonSchema }
       : { type: 'text' as const, mime_type: 'application/json' as const };
@@ -76,23 +98,26 @@ export class GeminiProvider implements AiProvider {
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const interaction = await this.client.interactions.create({
-          model: DEFAULT_MODEL,
-          system_instruction: req.systemInstruction,
-          input: req.input,
-          generation_config: { thinking_level: thinkingLevel },
-          response_format: responseFormat,
-          store: false,
-        });
+        const interaction = await this.client.interactions.create(
+          {
+            model,
+            system_instruction: req.systemInstruction,
+            input: req.input,
+            generation_config: { thinking_level: thinkingLevel },
+            response_format: responseFormat,
+            store: false,
+          },
+          { timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 },
+        );
         return {
           text: interaction.output_text || '',
-          modelUsed: DEFAULT_MODEL,
+          modelUsed: model,
           provider: 'gemini',
         };
       } catch (err) {
         lastError = err;
         if (attempt === 0 && isRetryableError(err)) {
-          await sleep(450);
+          await sleep(350);
           continue;
         }
         throw err;
@@ -106,40 +131,49 @@ export class GeminiProvider implements AiProvider {
 // Zod Request & AI Output Schemas
 // ---------------------------------------------------------------------------
 
+function boundedRecordList(maxItems: number) {
+  return z
+    .array(z.record(z.string(), z.unknown()))
+    .max(500)
+    .transform((arr) => arr.slice(0, maxItems))
+    .optional();
+}
+
 export const ContextSchema = z.object({
-  today: z.string().max(20).optional(),
-  profile: z.record(z.string(), z.unknown()).optional(),
-  goals: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  tasks: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
-  habits: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  careerItems: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
-  workouts: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  bodyLogs: z.array(z.record(z.string(), z.unknown())).max(30).optional(),
-  meals: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  pantryItems: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
-  groceryItems: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
-  expenses: z.array(z.record(z.string(), z.unknown())).max(60).optional(),
-  careRoutines: z.array(z.record(z.string(), z.unknown())).max(25).optional(),
-  journalEntries: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  personalEvents: z.array(z.record(z.string(), z.unknown())).max(40).optional(),
-  memories: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
+  today: z.string().max(32).optional(),
+  profile: z.record(z.string(), z.unknown()).nullable().optional(),
+  goals: boundedRecordList(60),
+  tasks: boundedRecordList(150),
+  habits: boundedRecordList(60),
+  careerItems: boundedRecordList(80),
+  workouts: boundedRecordList(60),
+  bodyLogs: boundedRecordList(50),
+  meals: boundedRecordList(60),
+  pantryItems: boundedRecordList(80),
+  groceryItems: boundedRecordList(80),
+  expenses: boundedRecordList(80),
+  careRoutines: boundedRecordList(40),
+  journalEntries: boundedRecordList(60),
+  personalEvents: boundedRecordList(60),
+  memories: boundedRecordList(80),
 });
 
 export type AiContext = z.infer<typeof ContextSchema>;
 
 export const ChatRequestSchema = z.object({
-  message: z.string().min(1).max(2000),
-  conversationSummary: z.string().max(1000).optional(),
+  message: z.string().trim().min(1).max(4000),
+  conversationSummary: z.string().max(2000).nullable().optional(),
   history: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().max(3000),
+        content: z.string().max(6500),
       }),
     )
-    .max(12)
+    .max(20)
+    .transform((arr) => arr.slice(-12))
     .optional(),
-  context: ContextSchema,
+  context: ContextSchema.default({}),
 });
 
 export const GoalDecomposeSchema = z.object({
@@ -159,16 +193,16 @@ export const MealSuggestSchema = z.object({
 });
 
 export const SummarizeConversationSchema = z.object({
-  previousSummary: z.string().max(800).optional(),
+  previousSummary: z.string().max(2000).nullable().optional(),
   messages: z
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string().max(3000),
+        content: z.string().max(6500),
       }),
     )
     .min(1)
-    .max(20),
+    .max(24),
 });
 
 const ACTION_TYPES = [

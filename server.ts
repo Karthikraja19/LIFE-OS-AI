@@ -59,8 +59,15 @@ function checkRateLimit(req: Request, res: Response, limitPerMin = 25): boolean 
 }
 
 function handleAiError(error: unknown, res: Response) {
+  const name = error instanceof Error ? error.name : '';
   const msg = error instanceof Error ? error.message : String(error);
-  console.error('[LIFE OS AI Error]:', msg);
+  console.error('[LIFE OS AI Error]:', name ? `${name}: ${msg}` : msg);
+  if (msg.includes('MISSING_GEMINI_API_KEY')) {
+    res.status(503).json({
+      error: 'The Gemini API key is not configured yet. Please check it in Settings > Secrets.',
+    });
+    return;
+  }
   if (
     msg.includes('API_KEY_INVALID') ||
     msg.includes('PERMISSION_DENIED') ||
@@ -72,9 +79,27 @@ function handleAiError(error: unknown, res: Response) {
     });
     return;
   }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429') || name === 'RateLimitError') {
     res.status(429).json({
       error: 'AI quota reached for the moment. Please try again shortly or upgrade your key in Settings > Secrets.',
+    });
+    return;
+  }
+  if (
+    name === 'APIConnectionTimeoutError' ||
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    msg.includes('timed out') ||
+    msg.includes('ETIMEDOUT')
+  ) {
+    res.status(504).json({
+      error: 'The AI coordinator took too long to respond. Please try again.',
+    });
+    return;
+  }
+  if (msg.includes('NOT_FOUND') || msg.includes('404')) {
+    res.status(502).json({
+      error: 'The configured AI model is currently unavailable. Please try again shortly.',
     });
     return;
   }
@@ -91,11 +116,18 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
   if (!checkRateLimit(req, res)) return;
   const parsed = ChatRequestSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid chat request payload.' });
+    const firstIssue = parsed.error.issues[0];
+    console.warn('[LIFE OS AI Validation /chat]:', JSON.stringify(parsed.error.issues.slice(0, 5)));
+    res.status(400).json({
+      error: firstIssue
+        ? `Invalid chat request payload (${firstIssue.path.join('.') || 'body'}: ${firstIssue.message}).`
+        : 'Invalid chat request payload.',
+    });
     return;
   }
 
-  const { message, history = [], conversationSummary = '', context } = parsed.data;
+  const { message, history = [], conversationSummary, context } = parsed.data;
+  const summaryText = conversationSummary || '';
   const today = context.today || new Date().toISOString().slice(0, 10);
   const intent = detectIntent(message);
 
@@ -155,7 +187,7 @@ Payload shapes for proposedActions:
     `TODAY: ${today}`,
     `CROSS_MODULE_METRICS: ${JSON.stringify(metrics)}`,
     `USER_CONTEXT (relevant slice): ${relevantContext}`,
-    conversationSummary ? `CONVERSATION_SUMMARY: ${conversationSummary}` : '',
+    summaryText ? `CONVERSATION_SUMMARY: ${summaryText}` : '',
     transcript ? `RECENT_MESSAGES:\n${transcript}` : '',
     `USER REQUEST: ${message}`,
   ]
@@ -228,7 +260,8 @@ app.post('/api/ai/summarize-conversation', async (req: Request, res: Response) =
     return;
   }
 
-  const { previousSummary = '', messages } = parsed.data;
+  const { previousSummary, messages } = parsed.data;
+  const safePrevSummary = previousSummary || '';
   const transcript = messages.map((m) => `${m.role.toUpperCase()}: ${m.content}`).join('\n');
 
   try {
@@ -236,7 +269,7 @@ app.post('/api/ai/summarize-conversation', async (req: Request, res: Response) =
       tier: 'fast',
       systemInstruction:
         'Produce a concise rolling memory summary (under 550 characters) preserving user decisions, preferences, goals discussed, and open follow-ups. Return JSON: { "summary": "string" }.',
-      input: `${previousSummary ? `PREVIOUS SUMMARY: ${previousSummary}\n\n` : ''}MESSAGES:\n${transcript}`,
+      input: `${safePrevSummary ? `PREVIOUS SUMMARY: ${safePrevSummary}\n\n` : ''}MESSAGES:\n${transcript}`,
       jsonSchema: {
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -244,7 +277,7 @@ app.post('/api/ai/summarize-conversation', async (req: Request, res: Response) =
       },
     });
     const raw = extractJsonObject(result.text);
-    const summary = typeof raw?.summary === 'string' ? raw.summary.slice(0, 750) : previousSummary;
+    const summary = typeof raw?.summary === 'string' ? raw.summary.slice(0, 750) : safePrevSummary;
     res.json({ summary });
   } catch (error) {
     handleAiError(error, res);

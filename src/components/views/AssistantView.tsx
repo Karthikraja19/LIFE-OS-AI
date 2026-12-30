@@ -178,7 +178,7 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
 
       const history = messages.slice(-8).map((m) => ({
         role: m.role,
-        content: m.content,
+        content: (m.content || '').slice(0, 6000),
       }));
 
       await addMessage(convId, {
@@ -190,9 +190,9 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
       });
 
       const response = await sendAiChat({
-        message: text,
+        message: text.slice(0, 4000),
         history,
-        conversationSummary: convSummary || undefined,
+        conversationSummary: convSummary ? convSummary.slice(0, 1000) : undefined,
         context: buildAiContext(),
       });
 
@@ -210,12 +210,12 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
       const updatedCount = messages.length + 2;
       if (updatedCount >= 6 && updatedCount % 6 === 0) {
         const recent = [
-          ...messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
-          { role: 'user' as const, content: text },
-          { role: 'assistant' as const, content: response.reply },
+          ...messages.slice(-6).map((m) => ({ role: m.role, content: (m.content || '').slice(0, 6000) })),
+          { role: 'user' as const, content: text.slice(0, 4000) },
+          { role: 'assistant' as const, content: (response.reply || '').slice(0, 6000) },
         ].slice(-10);
         void summarizeConversation({
-          previousSummary: convSummary || undefined,
+          previousSummary: convSummary ? convSummary.slice(0, 1000) : undefined,
           messages: recent,
         })
           .then(({ summary }) => {
