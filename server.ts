@@ -122,6 +122,13 @@ app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'life-os-ai' });
 });
 
+app.get('/api/ai/status', (_req, res) => {
+  res.json({
+    pool: aiProvider.getPoolStatus('standard'),
+    fastPool: aiProvider.getPoolStatus('fast'),
+  });
+});
+
 app.post('/api/ai/chat', async (req: Request, res: Response) => {
   if (!checkRateLimit(req, res)) return;
   const parsed = ChatRequestSchema.safeParse(req.body);
@@ -222,6 +229,7 @@ Payload shapes for proposedActions:
         agents: ['Life Coordinator'],
         proposedActions: [],
         modelUsed: result.modelUsed,
+        fallbackUsed: Boolean(result.fallbackUsed),
         provider: result.provider,
       });
       return;
@@ -247,6 +255,7 @@ Payload shapes for proposedActions:
         agents: ['Life Coordinator'],
         proposedActions: sanitizedActions,
         modelUsed: result.modelUsed,
+        fallbackUsed: Boolean(result.fallbackUsed),
         provider: result.provider,
       });
       return;
@@ -255,6 +264,7 @@ Payload shapes for proposedActions:
     res.json({
       ...validated.data,
       modelUsed: result.modelUsed,
+      fallbackUsed: Boolean(result.fallbackUsed),
       provider: result.provider,
     });
   } catch (error) {

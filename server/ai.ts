@@ -17,7 +17,15 @@ export interface AiCompletionRequest {
 export interface AiCompletionResponse {
   text: string;
   modelUsed: string;
+  fallbackUsed?: boolean;
   provider: 'gemini' | 'deterministic';
+}
+
+export interface ModelPoolEntryStatus {
+  model: string;
+  status: 'ready' | 'cooldown';
+  reason?: 'rate_limit' | 'overloaded' | 'timeout' | 'unavailable';
+  retryAfterSeconds?: number;
 }
 
 export interface AiProvider {
@@ -26,34 +34,77 @@ export interface AiProvider {
 }
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const FALLBACK_MODEL = 'gemini-flash-lite-latest';
-const TOTAL_DEADLINE_MS = 26_000;
+const DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-helium',
+  'gemma-4-26b-a4b-it',
+];
+const FAST_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemma-4-26b-a4b-it',
+];
+const THINKING_LEVEL_MODELS = new Set(['gemini-3.5-flash-lite', 'gemini-helium']);
+const TOTAL_DEADLINE_MS = 28_000;
+const PER_MODEL_TIMEOUT_MS = 10_500;
+
+type FailureKind = 'auth' | 'bad_request' | 'rate_limit' | 'overloaded' | 'timeout' | 'unavailable' | 'other';
+
+interface CooldownEntry {
+  until: number;
+  reason: 'rate_limit' | 'overloaded' | 'timeout' | 'unavailable';
+  failures: number;
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRetryableError(error: unknown): boolean {
+function parseRetryDelayMs(message: string): number | null {
+  // Matches Google API strings like "Please retry in 15h25m20s" or "retry in 42s"
+  const full = message.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (!full || (!full[1] && !full[2] && !full[3])) return null;
+  const hours = Number(full[1] || 0);
+  const minutes = Number(full[2] || 0);
+  const seconds = Number(full[3] || 0);
+  const totalMs = (hours * 3600 + minutes * 60 + seconds) * 1000;
+  if (!Number.isFinite(totalMs) || totalMs <= 0) return null;
+  return Math.min(totalMs, 6 * 60 * 60 * 1000);
+}
+
+function classifyError(error: unknown): FailureKind {
   const name = error instanceof Error ? error.name : '';
   const msg = error instanceof Error ? error.message : String(error);
+
+  if (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('401') ||
+    msg.includes('403')
+  ) {
+    return 'auth';
+  }
+  if (
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('RateLimit') ||
+    msg.includes('429')
+  ) {
+    return 'rate_limit';
+  }
   if (
     name === 'APIConnectionTimeoutError' ||
     name === 'TimeoutError' ||
     name === 'AbortError' ||
     msg.includes('timed out') ||
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('RateLimit') ||
-    msg.includes('400') ||
-    msg.includes('401') ||
-    msg.includes('403') ||
-    msg.includes('404') ||
-    msg.includes('429')
+    msg.includes('ETIMEDOUT')
   ) {
-    return false;
+    return 'timeout';
   }
-  return (
+  if (msg.includes('NOT_FOUND') || msg.includes('404')) {
+    return 'unavailable';
+  }
+  if (
     name === 'InternalServerError' ||
     msg.includes('500') ||
     msg.includes('502') ||
@@ -63,13 +114,31 @@ function isRetryableError(error: unknown): boolean {
     msg.includes('UNAVAILABLE') ||
     msg.includes('ECONNRESET') ||
     msg.includes('fetch failed')
-  );
+  ) {
+    return 'overloaded';
+  }
+  if (msg.includes('400') || msg.includes('INVALID_ARGUMENT')) {
+    return 'bad_request';
+  }
+  return 'other';
+}
+
+function resolveModelPool(tier: AiTaskTier = 'standard'): string[] {
+  const primary = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+  const envFallbacks = (process.env.GEMINI_FALLBACK_MODELS || '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const defaults = tier === 'fast' ? FAST_FALLBACK_MODELS : DEFAULT_FALLBACK_MODELS;
+  const list = [primary, ...(envFallbacks.length > 0 ? envFallbacks : defaults)];
+  return Array.from(new Set(list));
 }
 
 export class GeminiProvider implements AiProvider {
   readonly name = 'gemini' as const;
   private client: GoogleGenAI | null;
   private hasApiKey: boolean;
+  private cooldowns = new Map<string, CooldownEntry>();
 
   constructor(apiKey?: string) {
     this.hasApiKey = Boolean(apiKey && apiKey.trim().length > 0);
@@ -81,73 +150,143 @@ export class GeminiProvider implements AiProvider {
       : null;
   }
 
+  private isCoolingDown(model: string, now = Date.now()): boolean {
+    const entry = this.cooldowns.get(model);
+    if (!entry) return false;
+    if (entry.until <= now) {
+      this.cooldowns.delete(model);
+      return false;
+    }
+    return true;
+  }
+
+  private recordFailure(model: string, kind: FailureKind, message: string) {
+    if (kind !== 'rate_limit' && kind !== 'overloaded' && kind !== 'timeout' && kind !== 'unavailable') {
+      return;
+    }
+    const prev = this.cooldowns.get(model);
+    const failures = (prev?.failures || 0) + 1;
+    let durationMs: number;
+    if (kind === 'rate_limit') {
+      durationMs = parseRetryDelayMs(message) ?? 10 * 60_000;
+    } else if (kind === 'unavailable') {
+      durationMs = 30 * 60_000;
+    } else if (kind === 'timeout') {
+      durationMs = failures >= 2 ? 3 * 60_000 : 60_000;
+    } else {
+      durationMs = failures >= 2 ? 2 * 60_000 : 45_000;
+    }
+    this.cooldowns.set(model, {
+      until: Date.now() + durationMs,
+      reason: kind,
+      failures,
+    });
+  }
+
+  getPoolStatus(tier: AiTaskTier = 'standard'): ModelPoolEntryStatus[] {
+    const now = Date.now();
+    return resolveModelPool(tier).map((model) => {
+      const entry = this.cooldowns.get(model);
+      if (entry && entry.until > now) {
+        return {
+          model,
+          status: 'cooldown',
+          reason: entry.reason,
+          retryAfterSeconds: Math.ceil((entry.until - now) / 1000),
+        };
+      }
+      return { model, status: 'ready' };
+    });
+  }
+
   async complete(req: AiCompletionRequest): Promise<AiCompletionResponse> {
     if (!this.client || !this.hasApiKey) {
       throw new Error('MISSING_GEMINI_API_KEY');
     }
 
-    const primaryModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
+    const pool = resolveModelPool(req.tier);
+    const primaryModel = pool[0];
+    const now = Date.now();
+
+    // Prefer ready models first; if every model is cooling down, still probe the one expiring soonest.
+    const readyModels = pool.filter((m) => !this.isCoolingDown(m, now));
+    const orderedCandidates =
+      readyModels.length > 0
+        ? readyModels
+        : [...pool].sort(
+            (a, b) => (this.cooldowns.get(a)?.until || 0) - (this.cooldowns.get(b)?.until || 0),
+          );
+
     const responseFormat = req.jsonSchema
       ? { type: 'text' as const, mime_type: 'application/json' as const, schema: req.jsonSchema }
       : { type: 'text' as const, mime_type: 'application/json' as const };
 
-    const plan: Array<{ model: string; useThinking: boolean; maxWaitMs: number }> = [
-      { model: primaryModel, useThinking: true, maxWaitMs: 12_000 },
-      { model: primaryModel, useThinking: true, maxWaitMs: 10_000 },
-    ];
-    if (primaryModel !== FALLBACK_MODEL) {
-      plan.push({ model: FALLBACK_MODEL, useThinking: false, maxWaitMs: 9_000 });
-    }
-
     const deadline = Date.now() + TOTAL_DEADLINE_MS;
     let lastError: unknown;
 
-    for (let i = 0; i < plan.length; i += 1) {
+    for (let i = 0; i < orderedCandidates.length; i += 1) {
       const remaining = deadline - Date.now();
-      if (remaining < 2_500) break;
+      if (remaining < 2_000) break;
 
-      const step = plan[i];
-      const timeout = Math.min(step.maxWaitMs, remaining);
+      const model = orderedCandidates[i];
+      const timeout = Math.min(PER_MODEL_TIMEOUT_MS, remaining);
+      const useThinking = THINKING_LEVEL_MODELS.has(model);
       const thinkingLevel =
         req.tier === 'fast'
           ? 'minimal'
-          : req.tier === 'planning' && step.model !== 'gemini-3.5-flash-lite'
+          : req.tier === 'planning' && model !== 'gemini-3.5-flash-lite'
             ? 'medium'
             : 'low';
 
       try {
         const interaction = await this.client.interactions.create(
           {
-            model: step.model,
+            model,
             system_instruction: req.systemInstruction,
             input: req.input,
             response_format: responseFormat,
             store: false,
             stream: false,
-            ...(step.useThinking ? { generation_config: { thinking_level: thinkingLevel } } : {}),
+            ...(useThinking ? { generation_config: { thinking_level: thinkingLevel } } : {}),
           },
           { timeout, maxRetries: 0 },
         );
+        this.cooldowns.delete(model);
         return {
           text: interaction.output_text || '',
-          modelUsed: step.model,
+          modelUsed: model,
+          fallbackUsed: model !== primaryModel,
           provider: 'gemini',
         };
       } catch (err) {
         lastError = err;
-        const canRetry = i < plan.length - 1 && isRetryableError(err);
-        if (!canRetry) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const kind = classifyError(err);
+
+        // Invalid API key fails on every model — stop immediately.
+        if (kind === 'auth') {
           throw err;
         }
-        const backoff = 650 + Math.floor(Math.random() * 450);
-        if (deadline - Date.now() > backoff + 2_500) {
-          await sleep(backoff);
-        } else {
+
+        this.recordFailure(model, kind, msg);
+        console.warn(`[LIFE OS AI Pool] ${model} failed (${kind}); trying next fallback.`);
+
+        const hasNext = i < orderedCandidates.length - 1;
+        if (!hasNext) {
           break;
+        }
+
+        // Only pause briefly for transient overload; rate limits & unavailable switch instantly.
+        if (kind === 'overloaded') {
+          const pause = 200 + Math.floor(Math.random() * 200);
+          if (deadline - Date.now() > pause + 2_000) {
+            await sleep(pause);
+          }
         }
       }
     }
-    throw lastError;
+
+    throw lastError ?? new Error('All configured AI models are temporarily unavailable.');
   }
 }
 
