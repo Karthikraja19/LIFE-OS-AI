@@ -26,7 +26,8 @@ export interface AiProvider {
 }
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const REQUEST_TIMEOUT_MS = 20_000;
+const FALLBACK_MODEL = 'gemini-flash-lite-latest';
+const TOTAL_DEADLINE_MS = 26_000;
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,10 +54,13 @@ function isRetryableError(error: unknown): boolean {
     return false;
   }
   return (
+    name === 'InternalServerError' ||
     msg.includes('500') ||
     msg.includes('502') ||
     msg.includes('503') ||
     msg.includes('504') ||
+    msg.includes('high demand') ||
+    msg.includes('UNAVAILABLE') ||
     msg.includes('ECONNRESET') ||
     msg.includes('fetch failed')
   );
@@ -82,45 +86,65 @@ export class GeminiProvider implements AiProvider {
       throw new Error('MISSING_GEMINI_API_KEY');
     }
 
-    const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
-    // 'gemini-3.5-flash-lite' responds fastest with 'minimal'/'low' thinking;
-    // keep planning fast enough to stay well inside proxy timeouts.
-    const thinkingLevel =
-      req.tier === 'fast'
-        ? 'minimal'
-        : req.tier === 'planning' && model !== 'gemini-3.5-flash-lite'
-          ? 'medium'
-          : 'low';
+    const primaryModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_MODEL;
     const responseFormat = req.jsonSchema
       ? { type: 'text' as const, mime_type: 'application/json' as const, schema: req.jsonSchema }
       : { type: 'text' as const, mime_type: 'application/json' as const };
 
+    const plan: Array<{ model: string; useThinking: boolean; maxWaitMs: number }> = [
+      { model: primaryModel, useThinking: true, maxWaitMs: 12_000 },
+      { model: primaryModel, useThinking: true, maxWaitMs: 10_000 },
+    ];
+    if (primaryModel !== FALLBACK_MODEL) {
+      plan.push({ model: FALLBACK_MODEL, useThinking: false, maxWaitMs: 9_000 });
+    }
+
+    const deadline = Date.now() + TOTAL_DEADLINE_MS;
     let lastError: unknown;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+
+    for (let i = 0; i < plan.length; i += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining < 2_500) break;
+
+      const step = plan[i];
+      const timeout = Math.min(step.maxWaitMs, remaining);
+      const thinkingLevel =
+        req.tier === 'fast'
+          ? 'minimal'
+          : req.tier === 'planning' && step.model !== 'gemini-3.5-flash-lite'
+            ? 'medium'
+            : 'low';
+
       try {
         const interaction = await this.client.interactions.create(
           {
-            model,
+            model: step.model,
             system_instruction: req.systemInstruction,
             input: req.input,
-            generation_config: { thinking_level: thinkingLevel },
             response_format: responseFormat,
             store: false,
+            stream: false,
+            ...(step.useThinking ? { generation_config: { thinking_level: thinkingLevel } } : {}),
           },
-          { timeout: REQUEST_TIMEOUT_MS, maxRetries: 0 },
+          { timeout, maxRetries: 0 },
         );
         return {
           text: interaction.output_text || '',
-          modelUsed: model,
+          modelUsed: step.model,
           provider: 'gemini',
         };
       } catch (err) {
         lastError = err;
-        if (attempt === 0 && isRetryableError(err)) {
-          await sleep(350);
-          continue;
+        const canRetry = i < plan.length - 1 && isRetryableError(err);
+        if (!canRetry) {
+          throw err;
         }
-        throw err;
+        const backoff = 650 + Math.floor(Math.random() * 450);
+        if (deadline - Date.now() > backoff + 2_500) {
+          await sleep(backoff);
+        } else {
+          break;
+        }
       }
     }
     throw lastError;

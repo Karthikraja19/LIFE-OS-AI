@@ -97,6 +97,16 @@ function handleAiError(error: unknown, res: Response) {
     });
     return;
   }
+  if (
+    msg.includes('503') ||
+    msg.includes('high demand') ||
+    msg.includes('UNAVAILABLE')
+  ) {
+    res.status(503).json({
+      error: 'The AI service is temporarily experiencing high demand. Please retry in a few seconds.',
+    });
+    return;
+  }
   if (msg.includes('NOT_FOUND') || msg.includes('404')) {
     res.status(502).json({
       error: 'The configured AI model is currently unavailable. Please try again shortly.',
